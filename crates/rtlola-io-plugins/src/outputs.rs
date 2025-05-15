@@ -354,11 +354,13 @@ impl VerbosityAnnotations {
         self
     }
 
-    fn verbosity(&self, sr: StreamReference) -> StreamVerbosity {
+    /// Returns the verbosity for the given stream
+    pub fn verbosity(&self, sr: StreamReference) -> StreamVerbosity {
         *self.stream_verbosity.get(&sr).unwrap()
     }
 
-    fn debug(&self, sr: StreamReference) -> bool {
+    /// Returns whether the given stream is marked as debug
+    pub fn debug(&self, sr: StreamReference) -> bool {
         self.debug_streams.contains(&sr)
     }
 }
