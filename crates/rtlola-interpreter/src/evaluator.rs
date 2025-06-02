@@ -529,11 +529,10 @@ impl Evaluator {
         }
 
         self.spawn_windows(output, parameter_values.as_slice(), ts);
+        let mut schedule = (*self.dyn_schedule).borrow_mut();
 
         // Schedule instance evaluation if stream is periodic
         if let Some(tds) = self.time_driven_streams[output] {
-            let mut schedule = (*self.dyn_schedule).borrow_mut();
-
             // Schedule eval if it has local pacing
             if tds.locality == PacingLocality::Local {
                 schedule.schedule_evaluation(
@@ -543,20 +542,18 @@ impl Evaluator {
                     tds.period_in_duration(),
                 );
             }
+        }
 
-            // Schedule close if it has local pacing
-            if let PacingType::LocalPeriodic(f) = stream.close.pacing {
-                let period = Duration::from_nanos(
-                    UOM_Time::new::<uom::si::time::second>(
-                        f.get::<uom::si::frequency::hertz>().inv(),
-                    )
+        // Schedule close if it has local pacing
+        if let PacingType::LocalPeriodic(f) = stream.close.pacing {
+            let period = Duration::from_nanos(
+                UOM_Time::new::<uom::si::time::second>(f.get::<uom::si::frequency::hertz>().inv())
                     .get::<nanosecond>()
                     .to_integer()
                     .try_into()
                     .expect("Period [ns] too large for u64!"),
-                );
-                schedule.schedule_close(output, parameter_values.as_slice(), ts, period);
-            }
+            );
+            schedule.schedule_close(output, parameter_values.as_slice(), ts, period);
         }
 
         self.spawned_outputs.insert(output);
@@ -3292,6 +3289,44 @@ mod tests {
         eval_close!(eval, start, out_ref, Vec::<Value>::new());
         assert!(!stream_has_instance!(eval, out_ref, Vec::<Value>::new()));
         assert!(eval.peek_value(out_ref, &Vec::<Value>::new(), 0).is_none());
+    }
+
+    #[test]
+    fn test_close_local_timing() {
+        let (_, eval, mut time) = setup(
+            "input a: Int32\n\
+                   output c (p) \
+                    spawn with a \
+                    eval with p + a \
+                    close @Local(200ms)",
+        );
+        let mut eval = eval.into_evaluator();
+        let out_ref = StreamReference::Out(0);
+        let mut tracer = NoTracer::default();
+
+        time += Duration::from_millis(100);
+        eval.eval_event(&[Signed(5)], time, &mut tracer);
+
+        assert!(stream_has_instance!(eval, out_ref, &[Signed(5)]));
+        assert_eq!(
+            eval.peek_value(out_ref, &[Signed(5)], 0).unwrap(),
+            Signed(10)
+        );
+
+        time += Duration::from_millis(200);
+        let tasks = eval
+            .dyn_schedule
+            .borrow_mut()
+            .get_next_deadline(time)
+            .unwrap()
+            .tasks;
+        assert_eq!(
+            tasks,
+            vec![EvaluationTask::Close(out_ref.out_ix(), vec![Signed(5)])]
+        );
+        eval.eval_time_driven_tasks(tasks, time, &mut tracer);
+        eval.close_streams();
+        assert!(!stream_has_instance!(eval, out_ref, &[Signed(5)]));
     }
 
     #[test]

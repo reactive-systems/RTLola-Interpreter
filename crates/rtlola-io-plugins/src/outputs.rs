@@ -325,7 +325,7 @@ impl VerbosityAnnotations {
     ) -> Result<VerbosityAnnotations, RtLolaError> {
         let annotations = Self::new(ir)?;
         let debug_streams = debug_streams
-            .into_iter()
+            .iter()
             .map(|sname| {
                 ir.get_stream_by_name(sname.as_str())
                     .ok_or_else(|| {

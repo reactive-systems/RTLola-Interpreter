@@ -282,7 +282,7 @@ impl<OutputTime: OutputTimeRepresentation, W: IndirectWriteColor<Vec<u8>>>
         }
 
         writer.flush()?;
-        String::from_utf8(writer.into_inner()).map_err(|e| io::Error::other(e))
+        String::from_utf8(writer.into_inner()).map_err(io::Error::other)
     }
 }
 
