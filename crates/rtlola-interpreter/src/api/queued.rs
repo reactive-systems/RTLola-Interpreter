@@ -9,7 +9,7 @@
 //! An input method has to implement the [EventFactory] trait. Out of the box two different methods are provided:
 //! * [EventInput](crate::input::ArrayFactory): Provides a basic input method for anything that already is an [Event](crate::monitor::Event) or that can be transformed into one using `TryInto<[Value]>`.
 //! * [RecordInput](crate::input::MappedFactory): Is a more elaborate input method. It allows to provide a custom data structure to the monitor as an input, as long as it implements the [Record](crate::input::InputMap) trait.
-//!     If implemented this traits provides functionality to generate a new value for any input stream from the data structure.
+//!   If implemented this trait provides functionality to generate a new value for any input stream from the data structure.
 //!
 //! # Output Method
 //! The [QueuedMonitor] can provide output with a varying level of detail captured by the [VerdictRepresentation](crate::monitor::VerdictRepresentation) trait. The different output formats are:

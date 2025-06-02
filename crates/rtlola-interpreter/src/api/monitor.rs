@@ -9,7 +9,7 @@
 //! An input method has to implement the [EventFactory](crate::input::EventFactory) trait. Out of the box two different methods are provided:
 //! * [ArrayFactory](crate::input::ArrayFactory): Provides a basic input method for anything that already is an [Event] or that can be transformed into one using `TryInto<[Value]>`.
 //! * [MappedFactory](crate::input::MappedFactory): Is a more elaborate input method. It allows to provide a custom data structure to the monitor as an event, as long as it implements the [InputMap](crate::input::InputMap) trait.
-//!     If implemented this traits provides functionality to generate a new value for any input stream from the data structure.
+//!   If implemented this trait provides functionality to generate a new value for any input stream from the data structure.
 //!
 //! # Output Method
 //! The [Monitor] can provide output with a varying level of detail captured by the [VerdictRepresentation] trait. The different output formats are:
