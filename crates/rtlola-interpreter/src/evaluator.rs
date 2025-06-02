@@ -770,24 +770,22 @@ impl Evaluator {
         }
         self.closed_outputs.insert(output);
 
+        let mut schedule = (*self.dyn_schedule).borrow_mut();
         // Remove instance evaluation from schedule if stream is periodic
         if let Some(tds) = self.time_driven_streams[output] {
-            let mut schedule = (*self.dyn_schedule).borrow_mut();
             schedule.remove_evaluation(output, parameter, tds.period_in_duration());
+        }
 
-            // Remove close from schedule if it depends on current instance
-            if let PacingType::LocalPeriodic(f) = stream.close.pacing {
-                let period = Duration::from_nanos(
-                    UOM_Time::new::<uom::si::time::second>(
-                        f.get::<uom::si::frequency::hertz>().inv(),
-                    )
+        // Remove close from schedule if it depends on current instance
+        if let PacingType::LocalPeriodic(f) = stream.close.pacing {
+            let period = Duration::from_nanos(
+                UOM_Time::new::<uom::si::time::second>(f.get::<uom::si::frequency::hertz>().inv())
                     .get::<nanosecond>()
                     .to_integer()
                     .try_into()
                     .expect("Period [ns] too large for u64!"),
-                );
-                schedule.remove_close(output, parameter, period);
-            }
+            );
+            schedule.remove_close(output, parameter, period);
         }
     }
 
