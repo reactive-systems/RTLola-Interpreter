@@ -4202,8 +4202,8 @@ mod tests {
         output c(p1,p2)
             spawn with (a,b)
             eval @a with p1
-        output d @true := c.aggregate(over_instances: all, using: argmin)
-        output e @true := c.aggregate(over_instances: all, using: argmax)",
+        output d @true := c.aggregate(over_instances: all, using: argmin).defaults(to: (0, 0))
+        output e @true := c.aggregate(over_instances: all, using: argmax).defaults(to: (0, 0))",
         );
 
         let mut eval = eval.into_evaluator();

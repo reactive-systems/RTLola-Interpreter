@@ -628,15 +628,7 @@ impl TotalOp for ArgMin {
         instances
             .into_iter()
             .filter_map(|(p, i)| i.get_value(0).map(|v| (p, v)))
-            .reduce(
-                |(p_a, a), (p_b, b)| {
-                    if a <= b {
-                        (p_a, a)
-                    } else {
-                        (p_b, b)
-                    }
-                },
-            )
+            .min_by(|(_, a), (_, b)| a.cmp(b))
             .map(|(p, _)| Value::Tuple(p.into()))
             .unwrap_or(Value::None)
     }
@@ -680,15 +672,7 @@ impl TotalOp for ArgMax {
         instances
             .into_iter()
             .filter_map(|(p, i)| i.get_value(0).map(|v| (p, v)))
-            .reduce(
-                |(p_a, a), (p_b, b)| {
-                    if a >= b {
-                        (p_a, a)
-                    } else {
-                        (p_b, b)
-                    }
-                },
-            )
+            .max_by(|(_, a), (_, b)| a.cmp(b))
             .map(|(p, _)| Value::Tuple(p.into()))
             .unwrap_or(Value::None)
     }
