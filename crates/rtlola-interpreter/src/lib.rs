@@ -24,7 +24,6 @@
     unused_import_braces,
     unused_qualifications
 )]
-extern crate core;
 
 // Public exports
 use std::time::Duration;
