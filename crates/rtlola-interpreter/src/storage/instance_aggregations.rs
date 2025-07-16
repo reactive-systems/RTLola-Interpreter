@@ -25,7 +25,11 @@ impl From<&mir::InstanceAggregation> for InstanceAggregation {
             InstanceSelection::Fresh => match value.aggr {
                 InstanceOperation::Count => Box::new(FreshAggregation(Count::neutral(value.ty()))),
                 InstanceOperation::Min => Box::new(FreshAggregation(Min::neutral(value.ty()))),
+                InstanceOperation::ArgMin => Box::new(FreshAggregation(ArgMin::neutral())),
                 InstanceOperation::Max => Box::new(FreshAggregation(Max::neutral(value.ty()))),
+                InstanceOperation::ArgMax => {
+                    Box::new(FreshAggregation(ArgMax::neutral(value.ty())))
+                }
                 InstanceOperation::Sum => Box::new(FreshAggregation(Sum::neutral(value.ty()))),
                 InstanceOperation::Product => {
                     Box::new(FreshAggregation(Product::neutral(value.ty())))
@@ -85,7 +89,13 @@ impl From<&mir::InstanceAggregation> for InstanceAggregation {
                     Box::new(Incremental(AllAggregation(Count::neutral(value.ty()))))
                 }
                 InstanceOperation::Min => Box::new(Total(AllAggregation(Min::neutral(value.ty())))),
+                InstanceOperation::ArgMin => {
+                    Box::new(Total(AllAggregation(ArgMin::neutral(value.ty()))))
+                }
                 InstanceOperation::Max => Box::new(Total(AllAggregation(Max::neutral(value.ty())))),
+                InstanceOperation::ArgMax => {
+                    Box::new(Total(AllAggregation(ArgMax::neutral(value.ty()))))
+                }
                 InstanceOperation::Sum => {
                     Box::new(Incremental(AllAggregation(Sum::neutral(value.ty()))))
                 }
@@ -150,8 +160,16 @@ impl From<&mir::InstanceAggregation> for InstanceAggregation {
                     op: Min::neutral(value.ty()),
                     condition: cond.clone().compile(),
                 }),
+                InstanceOperation::ArgMin => Box::new(ConditionalFreshAggregation {
+                    op: ArgMin::neutral(value.ty()),
+                    condition: cond.clone().compile(),
+                }),
                 InstanceOperation::Max => Box::new(ConditionalFreshAggregation {
                     op: Max::neutral(value.ty()),
+                    condition: cond.clone().compile(),
+                }),
+                InstanceOperation::ArgMax => Box::new(ConditionalFreshAggregation {
+                    op: ArgMax::neutral(value.ty()),
                     condition: cond.clone().compile(),
                 }),
                 InstanceOperation::Sum => Box::new(ConditionalFreshAggregation {
@@ -575,6 +593,23 @@ impl TotalOp for Min {
     ) -> Value {
         itertools::min(instances.into_iter().filter_map(|inst| inst.get_value(0)))
             .unwrap_or(Value::None)
+    }
+}
+
+struct ArgMin {}
+
+impl InstanceOp for ArgMin {
+    fn neutral(ty: &Type) -> Self {
+        todo!()
+    }
+}
+
+impl TotalOp for ArgMin {
+    fn for_instances<'s>(
+        &'s self,
+        instances: impl IntoIterator<Item = &'s InstanceStore>,
+    ) -> Value {
+        todo!()
     }
 }
 
