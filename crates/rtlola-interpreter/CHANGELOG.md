@@ -6,6 +6,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.11.1] - T.B.A
 
+### Added
+- ArgMin / ArgMax instance aggregation functions
+
 ### Fixed
 - Local periodic close conditions not getting scheduled.
 

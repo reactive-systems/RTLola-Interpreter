@@ -1266,7 +1266,7 @@ impl EvaluationContext<'_> {
         ac.eval(self.fresh_inputs)
     }
 
-    pub(crate) fn with_new_instance<'a>(&'a self, inst: &'a Vec<Value>) -> EvaluationContext<'a> {
+    pub(crate) fn with_new_instance<'a>(&'a self, inst: &'a [Value]) -> EvaluationContext<'a> {
         let EvaluationContext {
             ts,
             global_store,
@@ -4192,5 +4192,47 @@ mod tests {
         assert_eq!(eval.peek_value(d_ref, &[Signed(1)], 0).unwrap(), Signed(9));
         assert_eq!(eval.peek_value(d_ref, &[Signed(2)], 0).unwrap(), Signed(18));
         assert_eq!(eval.peek_value(d_ref, &[Signed(4)], 0).unwrap(), Signed(11));
+    }
+
+    #[test]
+    fn instance_argmin_argmax() {
+        let (_, eval, mut time) = setup(
+            "input a:  Int64
+        input b : Int64
+        output c(p1,p2)
+            spawn with (a,b)
+            eval @a with p1
+        output d @true := c.aggregate(over_instances: all, using: argmin).defaults(to: (0, 0))
+        output e @true := c.aggregate(over_instances: all, using: argmax).defaults(to: (0, 0))",
+        );
+
+        let mut eval = eval.into_evaluator();
+        let mut tracer = NoTracer::default();
+
+        let d_ref = StreamReference::Out(1);
+        let e_ref = StreamReference::Out(2);
+
+        eval.eval_event(&[Signed(1), Signed(2)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(2), Signed(3)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(3), Signed(5)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(4), Signed(2)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(7), Signed(1)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(2), Signed(5)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(-4), Signed(4)], time, &mut tracer);
+
+        assert_eq!(
+            eval.peek_value(d_ref, &[], 0).unwrap(),
+            Tuple([Signed(-4), Signed(4)].into())
+        );
+        assert_eq!(
+            eval.peek_value(e_ref, &[], 0).unwrap(),
+            Tuple([Signed(7), Signed(1)].into())
+        );
     }
 }

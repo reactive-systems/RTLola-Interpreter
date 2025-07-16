@@ -25,7 +25,13 @@ impl From<&mir::InstanceAggregation> for InstanceAggregation {
             InstanceSelection::Fresh => match value.aggr {
                 InstanceOperation::Count => Box::new(FreshAggregation(Count::neutral(value.ty()))),
                 InstanceOperation::Min => Box::new(FreshAggregation(Min::neutral(value.ty()))),
+                InstanceOperation::ArgMin => {
+                    Box::new(FreshAggregation(ArgMin::neutral(value.ty())))
+                }
                 InstanceOperation::Max => Box::new(FreshAggregation(Max::neutral(value.ty()))),
+                InstanceOperation::ArgMax => {
+                    Box::new(FreshAggregation(ArgMax::neutral(value.ty())))
+                }
                 InstanceOperation::Sum => Box::new(FreshAggregation(Sum::neutral(value.ty()))),
                 InstanceOperation::Product => {
                     Box::new(FreshAggregation(Product::neutral(value.ty())))
@@ -85,7 +91,13 @@ impl From<&mir::InstanceAggregation> for InstanceAggregation {
                     Box::new(Incremental(AllAggregation(Count::neutral(value.ty()))))
                 }
                 InstanceOperation::Min => Box::new(Total(AllAggregation(Min::neutral(value.ty())))),
+                InstanceOperation::ArgMin => {
+                    Box::new(Total(AllAggregation(ArgMin::neutral(value.ty()))))
+                }
                 InstanceOperation::Max => Box::new(Total(AllAggregation(Max::neutral(value.ty())))),
+                InstanceOperation::ArgMax => {
+                    Box::new(Total(AllAggregation(ArgMax::neutral(value.ty()))))
+                }
                 InstanceOperation::Sum => {
                     Box::new(Incremental(AllAggregation(Sum::neutral(value.ty()))))
                 }
@@ -150,8 +162,16 @@ impl From<&mir::InstanceAggregation> for InstanceAggregation {
                     op: Min::neutral(value.ty()),
                     condition: cond.clone().compile(),
                 }),
+                InstanceOperation::ArgMin => Box::new(ConditionalFreshAggregation {
+                    op: ArgMin::neutral(value.ty()),
+                    condition: cond.clone().compile(),
+                }),
                 InstanceOperation::Max => Box::new(ConditionalFreshAggregation {
                     op: Max::neutral(value.ty()),
+                    condition: cond.clone().compile(),
+                }),
+                InstanceOperation::ArgMax => Box::new(ConditionalFreshAggregation {
+                    op: ArgMax::neutral(value.ty()),
                     condition: cond.clone().compile(),
                 }),
                 InstanceOperation::Sum => Box::new(ConditionalFreshAggregation {
@@ -231,8 +251,16 @@ impl From<&mir::InstanceAggregation> for InstanceAggregation {
                     op: Min::neutral(value.ty()),
                     condition: cond.clone().compile(),
                 }),
+                InstanceOperation::ArgMin => Box::new(ConditionalAllAggregation {
+                    op: ArgMin::neutral(value.ty()),
+                    condition: cond.clone().compile(),
+                }),
                 InstanceOperation::Max => Box::new(ConditionalAllAggregation {
                     op: Max::neutral(value.ty()),
+                    condition: cond.clone().compile(),
+                }),
+                InstanceOperation::ArgMax => Box::new(ConditionalAllAggregation {
+                    op: ArgMax::neutral(value.ty()),
                     condition: cond.clone().compile(),
                 }),
                 InstanceOperation::Sum => Box::new(ConditionalAllAggregation {
@@ -344,7 +372,7 @@ impl<OP: TotalOp> InstanceAggregationTrait for FreshAggregation<OP> {
     fn get_value(&self, instances: &InstanceCollection, _ctx: Option<&EvaluationContext>) -> Value {
         let fresh = instances
             .fresh()
-            .map(|inst| instances.instance(inst).unwrap());
+            .map(|inst| (inst.as_slice(), instances.instance(inst).unwrap()));
         self.0.for_instances(fresh)
     }
 }
@@ -362,7 +390,7 @@ impl<OP: TotalOp> InstanceAggregationTrait for ConditionalFreshAggregation<OP> {
                 let ctx = ctx.unwrap().with_new_instance(inst);
                 self.condition.execute(&ctx).as_bool()
             })
-            .map(|inst| instances.instance(inst).unwrap());
+            .map(|inst| (inst.as_slice(), instances.instance(inst).unwrap()));
         self.op.for_instances(filtered)
     }
 }
@@ -380,7 +408,7 @@ impl<OP: TotalOp> InstanceAggregationTrait for ConditionalAllAggregation<OP> {
                 let ctx = ctx.unwrap().with_new_instance(inst);
                 self.condition.execute(&ctx).as_bool()
             })
-            .map(|inst| instances.instance(inst).unwrap());
+            .map(|inst| (inst.as_slice(), instances.instance(inst).unwrap()));
         self.op.for_instances(filtered)
     }
 }
@@ -428,8 +456,10 @@ trait IncrementalOp: InstanceOp {
 
 trait TotalOp: InstanceOp {
     /// Compute the value given all instances
-    fn for_instances<'s>(&'s self, instances: impl IntoIterator<Item = &'s InstanceStore>)
-        -> Value;
+    fn for_instances<'s>(
+        &'s self,
+        instances: impl IntoIterator<Item = (&'s [Value], &'s InstanceStore)>,
+    ) -> Value;
 }
 
 struct All {
@@ -463,11 +493,11 @@ impl IncrementalOp for All {
 impl TotalOp for All {
     fn for_instances<'s>(
         &'s self,
-        instances: impl IntoIterator<Item = &'s InstanceStore>,
+        instances: impl IntoIterator<Item = (&'s [Value], &'s InstanceStore)>,
     ) -> Value {
         let count = instances
             .into_iter()
-            .filter_map(|inst| inst.get_value(0))
+            .filter_map(|(_, inst)| inst.get_value(0))
             .filter_map(|val| {
                 (!<Value as TryInto<bool>>::try_into(val).expect("Value types to be correct"))
                     .then_some(true)
@@ -508,11 +538,11 @@ impl IncrementalOp for Any {
 impl TotalOp for Any {
     fn for_instances<'s>(
         &'s self,
-        instances: impl IntoIterator<Item = &'s InstanceStore>,
+        instances: impl IntoIterator<Item = (&'s [Value], &'s InstanceStore)>,
     ) -> Value {
         let num_true = instances
             .into_iter()
-            .filter_map(|inst| inst.get_value(0))
+            .filter_map(|(_, inst)| inst.get_value(0))
             .filter_map(|val| {
                 <Value as TryInto<bool>>::try_into(val)
                     .expect("Value types to be correct")
@@ -550,11 +580,11 @@ impl IncrementalOp for Count {
 impl TotalOp for Count {
     fn for_instances<'s>(
         &'s self,
-        instances: impl IntoIterator<Item = &'s InstanceStore>,
+        instances: impl IntoIterator<Item = (&'s [Value], &'s InstanceStore)>,
     ) -> Value {
         let res = instances
             .into_iter()
-            .filter_map(|inst| inst.get_value(0))
+            .filter_map(|(_, inst)| inst.get_value(0))
             .count();
         Self { res }.value()
     }
@@ -571,9 +601,35 @@ impl InstanceOp for Min {
 impl TotalOp for Min {
     fn for_instances<'s>(
         &'s self,
-        instances: impl IntoIterator<Item = &'s InstanceStore>,
+        instances: impl IntoIterator<Item = (&'s [Value], &'s InstanceStore)>,
     ) -> Value {
-        itertools::min(instances.into_iter().filter_map(|inst| inst.get_value(0)))
+        itertools::min(
+            instances
+                .into_iter()
+                .filter_map(|(_, inst)| inst.get_value(0)),
+        )
+        .unwrap_or(Value::None)
+    }
+}
+
+struct ArgMin {}
+
+impl InstanceOp for ArgMin {
+    fn neutral(_ty: &Type) -> Self {
+        Self {}
+    }
+}
+
+impl TotalOp for ArgMin {
+    fn for_instances<'s>(
+        &'s self,
+        instances: impl IntoIterator<Item = (&'s [Value], &'s InstanceStore)>,
+    ) -> Value {
+        instances
+            .into_iter()
+            .filter_map(|(p, i)| i.get_value(0).map(|v| (p, v)))
+            .min_by(|(_, a), (_, b)| a.cmp(b))
+            .map(|(p, _)| Value::Tuple(p.into()))
             .unwrap_or(Value::None)
     }
 }
@@ -589,9 +645,35 @@ impl InstanceOp for Max {
 impl TotalOp for Max {
     fn for_instances<'s>(
         &'s self,
-        instances: impl IntoIterator<Item = &'s InstanceStore>,
+        instances: impl IntoIterator<Item = (&'s [Value], &'s InstanceStore)>,
     ) -> Value {
-        itertools::max(instances.into_iter().filter_map(|inst| inst.get_value(0)))
+        itertools::max(
+            instances
+                .into_iter()
+                .filter_map(|(_, inst)| inst.get_value(0)),
+        )
+        .unwrap_or(Value::None)
+    }
+}
+
+struct ArgMax {}
+
+impl InstanceOp for ArgMax {
+    fn neutral(_ty: &Type) -> Self {
+        Self {}
+    }
+}
+
+impl TotalOp for ArgMax {
+    fn for_instances<'s>(
+        &'s self,
+        instances: impl IntoIterator<Item = (&'s [Value], &'s InstanceStore)>,
+    ) -> Value {
+        instances
+            .into_iter()
+            .filter_map(|(p, i)| i.get_value(0).map(|v| (p, v)))
+            .max_by(|(_, a), (_, b)| a.cmp(b))
+            .map(|(p, _)| Value::Tuple(p.into()))
             .unwrap_or(Value::None)
     }
 }
@@ -611,11 +693,11 @@ impl InstanceOp for Sum {
 impl TotalOp for Sum {
     fn for_instances<'s>(
         &'s self,
-        instances: impl IntoIterator<Item = &'s InstanceStore>,
+        instances: impl IntoIterator<Item = (&'s [Value], &'s InstanceStore)>,
     ) -> Value {
         instances
             .into_iter()
-            .filter_map(|inst| inst.get_value(0))
+            .filter_map(|(_, inst)| inst.get_value(0))
             .fold(self.res.for_int(0), <Value as Add>::add)
     }
 }
@@ -649,11 +731,11 @@ impl InstanceOp for Product {
 impl TotalOp for Product {
     fn for_instances<'s>(
         &'s self,
-        instances: impl IntoIterator<Item = &'s InstanceStore>,
+        instances: impl IntoIterator<Item = (&'s [Value], &'s InstanceStore)>,
     ) -> Value {
         instances
             .into_iter()
-            .filter_map(|inst| inst.get_value(0))
+            .filter_map(|(_, inst)| inst.get_value(0))
             .fold(self.res.for_int(1), <Value as Mul>::mul)
     }
 }
@@ -689,11 +771,11 @@ impl InstanceOp for Avg {
 impl TotalOp for Avg {
     fn for_instances<'s>(
         &'s self,
-        instances: impl IntoIterator<Item = &'s InstanceStore>,
+        instances: impl IntoIterator<Item = (&'s [Value], &'s InstanceStore)>,
     ) -> Value {
         let (sum, count) = instances
             .into_iter()
-            .filter_map(|inst| inst.get_value(0))
+            .filter_map(|(_, inst)| inst.get_value(0))
             .fold((self.sum.for_int(0), 0), |(sum, count), val| {
                 (sum + val, count + 1)
             });
@@ -749,11 +831,11 @@ impl<G: WindowGeneric> InstanceOp for Variance<G> {
 impl<G: WindowGeneric> TotalOp for Variance<G> {
     fn for_instances<'s>(
         &'s self,
-        instances: impl IntoIterator<Item = &'s InstanceStore>,
+        instances: impl IntoIterator<Item = (&'s [Value], &'s InstanceStore)>,
     ) -> Value {
         let (sum, m_2, count) = instances
             .into_iter()
-            .filter_map(|inst| inst.get_value(0).and_then(|v| v.try_into().ok()))
+            .filter_map(|(_, inst)| inst.get_value(0).and_then(|v| v.try_into().ok()))
             .fold(
                 (Decimal::from(0), Decimal::from(0), 0usize),
                 |(sum, m_2, count), val: Decimal| {
@@ -832,7 +914,7 @@ impl<G: WindowGeneric> InstanceOp for StdDev<G> {
 impl<G: WindowGeneric> TotalOp for StdDev<G> {
     fn for_instances<'s>(
         &'s self,
-        instances: impl IntoIterator<Item = &'s InstanceStore>,
+        instances: impl IntoIterator<Item = (&'s [Value], &'s InstanceStore)>,
     ) -> Value {
         let inner = self.0.for_instances(instances);
         inner.pow(G::from_value(Value::Decimal(0.5.try_into().unwrap())))
@@ -891,11 +973,11 @@ impl<G: WindowGeneric> InstanceOp for CoVar<G> {
 impl<G: WindowGeneric> TotalOp for CoVar<G> {
     fn for_instances<'s>(
         &'s self,
-        instances: impl IntoIterator<Item = &'s InstanceStore>,
+        instances: impl IntoIterator<Item = (&'s [Value], &'s InstanceStore)>,
     ) -> Value {
         let (sum_x, sum_y, co_moment, count) = instances
             .into_iter()
-            .filter_map(|inst| inst.get_value(0).and_then(Self::unwrap_value))
+            .filter_map(|(_, inst)| inst.get_value(0).and_then(Self::unwrap_value))
             .fold(
                 (Decimal::from(0), Decimal::from(0), Decimal::from(0), 0usize),
                 |(sum_x, sum_y, co_moment, count), (x, y): (Decimal, Decimal)| {
@@ -989,11 +1071,11 @@ impl<G: WindowGeneric> InstanceOp for Percentile<G> {
 impl<G: WindowGeneric> TotalOp for Percentile<G> {
     fn for_instances<'s>(
         &'s self,
-        instances: impl IntoIterator<Item = &'s InstanceStore>,
+        instances: impl IntoIterator<Item = (&'s [Value], &'s InstanceStore)>,
     ) -> Value {
         let mut values: Vec<Value> = instances
             .into_iter()
-            .filter_map(|inst| inst.get_value(0))
+            .filter_map(|(_, inst)| inst.get_value(0))
             .collect();
 
         values.sort_unstable_by(|l, r| match (l, r) {
@@ -1026,8 +1108,8 @@ mod tests {
     use rust_decimal::Decimal;
 
     use crate::storage::instance_aggregations::{
-        All, AllAggregation, Any, Avg, CoVar, Count, FreshAggregation, Incremental, InstanceOp,
-        Max, Min, Percentile, Product, StdDev, Sum, Total, Variance,
+        All, AllAggregation, Any, ArgMax, ArgMin, Avg, CoVar, Count, FreshAggregation, Incremental,
+        InstanceOp, Max, Min, Percentile, Product, StdDev, Sum, Total, Variance,
     };
     use crate::storage::stores::InstanceCollection;
     use crate::storage::window::{WindowDecimal, WindowFloat};
@@ -1400,5 +1482,23 @@ mod tests {
 
         assert_eq!(fresh.get_value_without_ctx(&store), decimal(5.52));
         assert_eq!(all.get_value_without_ctx(&store), decimal(5.52));
+    }
+
+    #[test]
+    fn test_argmin() {
+        let values = &[float(42.0), float(5.0), float(7.0), float(-13.0)];
+        let store = prepare_store(values);
+
+        let argmin = Total(AllAggregation(ArgMin::neutral(&FLOAT_TY)));
+        assert_eq!(
+            argmin.get_value_without_ctx(&store),
+            Value::Tuple([Value::Unsigned(3)].into())
+        );
+
+        let argmax = Total(AllAggregation(ArgMax::neutral(&FLOAT_TY)));
+        assert_eq!(
+            argmax.get_value_without_ctx(&store),
+            Value::Tuple([Value::Unsigned(0)].into())
+        );
     }
 }

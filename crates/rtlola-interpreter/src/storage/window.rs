@@ -177,6 +177,9 @@ impl SlidingWindow {
                 },
                 active,
             ),
+            (WinOp::ArgMax | WinOp::ArgMin, _) => {
+                panic!("argmin and argmax only supported for instance aggregations")
+            }
             (WinOp::Conjunction, _) | (WinOp::Disjunction, _) => {
                 panic!("conjunction and disjunction only defined on bool")
             }
@@ -316,6 +319,9 @@ impl SlidingWindow {
             (_, Type::Option(t)) => Self::from_discrete(size, wait, op, ts, t, active),
             (WinOp::Conjunction, _) | (WinOp::Disjunction, _) => {
                 panic!("conjunction and disjunction only defined on bool")
+            }
+            (WinOp::ArgMax | WinOp::ArgMin, _) => {
+                panic!("argmin and argmax only supported for instance aggregations")
             }
             (WinOp::Min, _)
             | (WinOp::Max, _)

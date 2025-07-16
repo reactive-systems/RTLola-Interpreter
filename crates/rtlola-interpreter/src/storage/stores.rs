@@ -92,8 +92,9 @@ impl InstanceCollection {
         self.instances.keys()
     }
 
-    pub(crate) fn instances(&self) -> impl Iterator<Item = &InstanceStore> {
-        self.instances.values()
+    /// All stored instances with parameters
+    pub(crate) fn instances(&self) -> impl Iterator<Item = (&[Value], &InstanceStore)> {
+        self.instances.iter().map(|(p, i)| (p.as_slice(), i))
     }
 
     /// Returns an iterator over all instances that got a new value
