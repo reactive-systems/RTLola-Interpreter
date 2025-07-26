@@ -11,9 +11,9 @@ use rtlola_frontend::mir::{
 };
 use rust_decimal::Decimal;
 
+use super::Value;
 use super::discrete_window::DiscreteWindowInstance;
 use super::window_aggregations::*;
-use super::Value;
 use crate::Time;
 
 pub(crate) trait WindowInstanceTrait: Debug + DynClone {
@@ -606,11 +606,7 @@ impl<IV: WindowIv> RealTimeWindowInstance<IV> {
             // A bucket includes time from x < ts <= x + bucket_duration
             // Consequently, if we hit the "edge" of bucket we have to chose the previous one
             let p = (current_time - self.start_time) / self.total_duration;
-            if p > 0 {
-                p - 1
-            } else {
-                0
-            }
+            if p > 0 { p - 1 } else { 0 }
         } else {
             (current_time - self.start_time) / self.total_duration
         };

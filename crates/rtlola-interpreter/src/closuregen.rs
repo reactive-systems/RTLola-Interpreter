@@ -2,13 +2,15 @@
 //!
 //! See [Building fast interpreters in Rust](https://blog.cloudflare.com/building-fast-interpreters-in-rust/)
 
+mod vec_library;
+
 use std::ops::{Add, BitAnd, BitOr, BitXor, Div, Mul, Neg, Not, Rem, Shl, Shr, Sub};
 use std::rc::Rc;
 
 use num::{FromPrimitive, ToPrimitive};
 use ordered_float::NotNan;
-use regex::bytes::Regex as BytesRegex;
 use regex::Regex;
+use regex::bytes::Regex as BytesRegex;
 use rtlola_frontend::mir::{Constant, Expression, ExpressionKind, Offset, StreamAccessKind, Type};
 use rust_decimal::{Decimal, MathematicalOps};
 use string_template::Template;
@@ -389,6 +391,17 @@ impl Expr for Expression {
                             }
                         })
                     }
+                    "Vec2" | "Vec3" => vec_library::vec_constructor(args),
+                    "unwrap2" | "unwrap3" => vec_library::unwrap(args),
+                    "elementwise_add" => vec_library::elementwise_add(args),
+                    "elementwise_sub" => vec_library::elementwise_sub(args),
+                    "elementwise_mul" => vec_library::elementwise_mul(args),
+                    "elementwise_div" => vec_library::elementwise_div(args),
+                    "dot_product" => vec_library::dot_product(args),
+                    "cross_product" => vec_library::cross_product(args),
+                    "length" => vec_library::length(args),
+                    "normalize" => vec_library::normalize(args),
+                    "scalar_mul" => vec_library::scalar_mul(args),
                     f => unreachable!("Unknown function: {}, args: {:?}", f, args),
                 }
             }

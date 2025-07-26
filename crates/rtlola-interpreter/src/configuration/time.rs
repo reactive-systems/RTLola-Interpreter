@@ -47,8 +47,8 @@ use std::time::{Duration, SystemTime};
 
 #[cfg(not(feature = "serde"))]
 use humantime::Rfc3339Timestamp;
-use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
+use rust_decimal::prelude::ToPrimitive;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 

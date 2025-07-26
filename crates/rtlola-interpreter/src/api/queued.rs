@@ -29,21 +29,21 @@ use std::thread;
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
-use crossbeam_channel::{bounded, unbounded, Sender};
 pub use crossbeam_channel::{Receiver, RecvError, RecvTimeoutError, TryRecvError};
+use crossbeam_channel::{Sender, bounded, unbounded};
 use rtlola_frontend::mir::{InputReference, OutputReference, RtLolaMir, Type};
 #[cfg(feature = "serde")]
 use serde::Serialize;
 
+use crate::Monitor;
 use crate::config::{Config, ExecutionMode, OfflineMode, OnlineMode};
 use crate::configuration::time::{OutputTimeRepresentation, RelativeFloat, TimeRepresentation};
 use crate::evaluator::{Evaluator, EvaluatorData};
 use crate::input::EventFactory;
 use crate::monitor::{Incremental, RawVerdict, Tracer, VerdictRepresentation, Verdicts};
-use crate::schedule::schedule_manager::ScheduleManager;
 use crate::schedule::DynamicSchedule;
+use crate::schedule::schedule_manager::ScheduleManager;
 use crate::time::RealTime;
-use crate::Monitor;
 
 /// Represents the kind of the verdict. I.e. whether the evaluation was triggered by an event, or by a deadline.
 #[cfg_attr(feature = "serde", derive(Serialize))]
@@ -505,11 +505,8 @@ where
     output: Sender<QueuedVerdict<Verdict, VerdictTime>>,
 }
 
-impl<
-        Source: EventFactory,
-        Verdict: VerdictRepresentation,
-        VerdictTime: OutputTimeRepresentation,
-    > Worker<Source, OnlineMode, Verdict, VerdictTime>
+impl<Source: EventFactory, Verdict: VerdictRepresentation, VerdictTime: OutputTimeRepresentation>
+    Worker<Source, OnlineMode, Verdict, VerdictTime>
     for OnlineWorker<Source, Verdict, VerdictTime>
 {
     fn setup(
@@ -648,11 +645,11 @@ where
 }
 
 impl<
-        Source: EventFactory,
-        SourceTime: TimeRepresentation,
-        Verdict: VerdictRepresentation,
-        VerdictTime: OutputTimeRepresentation,
-    > Worker<Source, OfflineMode<SourceTime>, Verdict, VerdictTime>
+    Source: EventFactory,
+    SourceTime: TimeRepresentation,
+    Verdict: VerdictRepresentation,
+    VerdictTime: OutputTimeRepresentation,
+> Worker<Source, OfflineMode<SourceTime>, Verdict, VerdictTime>
     for OfflineWorker<Source, SourceTime, Verdict, VerdictTime>
 {
     fn setup(

@@ -137,7 +137,7 @@ impl Value {
                         unimplemented!()
                     }
                 }
-
+                Type::Vec2 | Type::Vec3 => unimplemented!(),
                 Type::Option(_) | Type::Function { args: _, ret: _ } => unreachable!(),
                 Type::Fixed(_) | Type::UFixed(_) => source
                     .parse::<Decimal>()

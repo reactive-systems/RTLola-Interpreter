@@ -253,9 +253,9 @@ checksum = "d71b6127be86fdcfddb610f7182ac57211d4b18a3e9c82eb2d17662f2227ad6a"
 
 [[package]]
 name = "cc"
-version = "1.2.29"
+version = "1.2.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c1599538de2394445747c8cf7935946e3cc27e9625f889d979bfb2aaf569362"
+checksum = "deec109607ca693028562ed836a5f1c4b8bd77755c4e132fc5ce11b0b6211ae7"
 dependencies = [
  "shlex",
 ]
@@ -1352,9 +1352,9 @@ dependencies = [
 
 [[package]]
 name = "redox_syscall"
-version = "0.5.13"
+version = "0.5.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d04b7d0ee6b4a0207a0a7adb104d23ecb0b47d6beae7152d0fa34b692b29fd6"
+checksum = "7e8af0dde094006011e6a740d4879319439489813bd0bcdc7d821beaeeff48ec"
 dependencies = [
  "bitflags 2.9.1",
 ]
@@ -1443,7 +1443,7 @@ dependencies = [
 [[package]]
 name = "rtlola-frontend"
 version = "0.8.1"
-source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=development#6e68ae0614238e95a6164e300441297e2ec1d367"
+source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=vec_library#8350544838e21b556f9aded81f6fd0fdfe4ef474"
 dependencies = [
  "dot",
  "itertools 0.10.5",
@@ -1463,7 +1463,7 @@ dependencies = [
 [[package]]
 name = "rtlola-hir"
 version = "0.6.1"
-source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=development#6e68ae0614238e95a6164e300441297e2ec1d367"
+source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=vec_library#8350544838e21b556f9aded81f6fd0fdfe4ef474"
 dependencies = [
  "itertools 0.10.5",
  "lazy_static",
@@ -1548,7 +1548,7 @@ dependencies = [
 [[package]]
 name = "rtlola-macros"
 version = "0.1.2"
-source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=development#6e68ae0614238e95a6164e300441297e2ec1d367"
+source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=vec_library#8350544838e21b556f9aded81f6fd0fdfe4ef474"
 dependencies = [
  "quote",
  "syn 1.0.109",
@@ -1557,7 +1557,7 @@ dependencies = [
 [[package]]
 name = "rtlola-parser"
 version = "0.4.0"
-source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=development#6e68ae0614238e95a6164e300441297e2ec1d367"
+source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=vec_library#8350544838e21b556f9aded81f6fd0fdfe4ef474"
 dependencies = [
  "itertools 0.13.0",
  "lazy_static",
@@ -1574,7 +1574,7 @@ dependencies = [
 [[package]]
 name = "rtlola-reporting"
 version = "0.3.1"
-source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=development#6e68ae0614238e95a6164e300441297e2ec1d367"
+source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=vec_library#8350544838e21b556f9aded81f6fd0fdfe4ef474"
 dependencies = [
  "codespan-reporting",
  "pest",
@@ -1673,9 +1673,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.140"
+version = "1.0.141"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20068b6e96dc6c9bd23e01df8827e6c7e1f2fddd43c21810382803c136b99373"
+checksum = "30b9eff21ebe718216c6ec64e1d9ac57087aad11efc64e32002bce4a0d4c03d3"
 dependencies = [
  "itoa",
  "memchr",

@@ -11,9 +11,9 @@ use rtlola_frontend::mir::{
 };
 
 use super::Value;
-use crate::storage::instance_aggregations::InstanceAggregation;
-use crate::storage::SlidingWindow;
 use crate::Time;
+use crate::storage::SlidingWindow;
+use crate::storage::instance_aggregations::InstanceAggregation;
 
 /// The collection of all instances of a parameterized stream
 pub(crate) struct InstanceCollection {

@@ -3,9 +3,9 @@ use std::ops::Add;
 
 use rust_decimal::prelude::*;
 
-use crate::storage::window::{WindowGeneric, WindowIv};
-use crate::storage::Value;
 use crate::Time;
+use crate::storage::Value;
+use crate::storage::window::{WindowGeneric, WindowIv};
 
 #[derive(Clone, Debug)]
 pub(crate) struct SumIv<G: WindowGeneric> {
