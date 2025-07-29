@@ -8,11 +8,11 @@ use rtlola_frontend::mir::{InstanceOperation, InstanceSelection, StreamReference
 use rust_decimal::Decimal;
 
 use super::window::{WindowDecimal, WindowFloat, WindowGeneric};
+use crate::Value;
 use crate::closuregen::{CompiledExpr, Expr};
 use crate::evaluator::EvaluationContext;
-use crate::storage::stores::InstanceCollection;
 use crate::storage::InstanceStore;
-use crate::Value;
+use crate::storage::stores::InstanceCollection;
 
 pub(crate) struct InstanceAggregation {
     inner: Box<dyn InstanceAggregationTrait>,
@@ -418,7 +418,7 @@ struct AllAggregation<OP: InstanceOp>(OP);
 struct Total<OP: TotalOp>(AllAggregation<OP>);
 impl<OP: TotalOp> InstanceAggregationTrait for Total<OP> {
     fn get_value(&self, instances: &InstanceCollection, _ctx: Option<&EvaluationContext>) -> Value {
-        self.0 .0.for_instances(instances.instances())
+        self.0.0.for_instances(instances.instances())
     }
 }
 
@@ -426,15 +426,15 @@ struct Incremental<OP: IncrementalOp>(AllAggregation<OP>);
 
 impl<OP: IncrementalOp> InstanceAggregationTrait for Incremental<OP> {
     fn accept_value(&mut self, value: Value) {
-        self.0 .0.add(value);
+        self.0.0.add(value);
     }
 
     fn remove_value(&mut self, value: Value) {
-        self.0 .0.sub(value);
+        self.0.0.sub(value);
     }
 
     fn get_value(&self, _instances: &InstanceCollection, _: Option<&EvaluationContext>) -> Value {
-        self.0 .0.value()
+        self.0.0.value()
     }
 }
 
@@ -1107,14 +1107,14 @@ mod tests {
     use rtlola_frontend::mir::{FixedTy, FloatTy, MemorizationBound, Type};
     use rust_decimal::Decimal;
 
+    use crate::Value;
+    use crate::storage::InstanceAggregationTrait;
     use crate::storage::instance_aggregations::{
         All, AllAggregation, Any, ArgMax, ArgMin, Avg, CoVar, Count, FreshAggregation, Incremental,
         InstanceOp, Max, Min, Percentile, Product, StdDev, Sum, Total, Variance,
     };
     use crate::storage::stores::InstanceCollection;
     use crate::storage::window::{WindowDecimal, WindowFloat};
-    use crate::storage::InstanceAggregationTrait;
-    use crate::Value;
 
     const FLOAT_TY: Type = Type::Float(FloatTy::Float64);
     const DECIMAL_TY: Type = Type::Fixed(FixedTy::Fixed64_32);

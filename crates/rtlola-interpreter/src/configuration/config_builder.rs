@@ -5,12 +5,12 @@ use std::time::SystemTime;
 
 use rtlola_frontend::mir::RtLolaMir;
 
+#[cfg(feature = "queued-api")]
+use crate::QueuedMonitor;
 use crate::config::{Config, ExecutionMode, MonitorConfig, OfflineMode, OnlineMode};
 use crate::configuration::time::{OutputTimeRepresentation, RelativeFloat, TimeRepresentation};
 use crate::input::{ArrayFactory, EventFactory, EventFactoryError, InputMap, MappedFactory};
 use crate::monitor::{NoTracer, Tracer, TracingVerdict, VerdictRepresentation};
-#[cfg(feature = "queued-api")]
-use crate::QueuedMonitor;
 use crate::{CondDeserialize, CondSerialize, Monitor, Value};
 
 /* Type state of shared config */
@@ -333,11 +333,11 @@ impl<Mode: ExecutionMode, OutputTime: OutputTimeRepresentation, Source: EventFac
 }
 
 impl<
-        Source: EventFactory + 'static,
-        Mode: ExecutionMode,
-        Verdict: VerdictRepresentation<Tracing = NoTracer>,
-        OutputTime: OutputTimeRepresentation,
-    > ConfigBuilder<VerdictConfigured<Mode, Source, Verdict>, OutputTime>
+    Source: EventFactory + 'static,
+    Mode: ExecutionMode,
+    Verdict: VerdictRepresentation<Tracing = NoTracer>,
+    OutputTime: OutputTimeRepresentation,
+> ConfigBuilder<VerdictConfigured<Mode, Source, Verdict>, OutputTime>
 {
     /// Adds tracing functionality to the evaluator
     pub fn with_tracer<T: Tracer>(
@@ -369,11 +369,11 @@ impl<
 }
 
 impl<
-        Source: EventFactory + 'static,
-        Mode: ExecutionMode,
-        Verdict: VerdictRepresentation,
-        OutputTime: OutputTimeRepresentation,
-    > ConfigBuilder<VerdictConfigured<Mode, Source, Verdict>, OutputTime>
+    Source: EventFactory + 'static,
+    Mode: ExecutionMode,
+    Verdict: VerdictRepresentation,
+    OutputTime: OutputTimeRepresentation,
+> ConfigBuilder<VerdictConfigured<Mode, Source, Verdict>, OutputTime>
 {
     /// Finalize the configuration and generate a configuration.
     pub fn build(self) -> MonitorConfig<Source, Mode, Verdict, OutputTime> {
@@ -409,11 +409,11 @@ impl<
 }
 
 impl<
-        Source: EventFactory + 'static,
-        SourceTime: TimeRepresentation,
-        Verdict: VerdictRepresentation,
-        OutputTime: OutputTimeRepresentation,
-    > ConfigBuilder<VerdictConfigured<OfflineMode<SourceTime>, Source, Verdict>, OutputTime>
+    Source: EventFactory + 'static,
+    SourceTime: TimeRepresentation,
+    Verdict: VerdictRepresentation,
+    OutputTime: OutputTimeRepresentation,
+> ConfigBuilder<VerdictConfigured<OfflineMode<SourceTime>, Source, Verdict>, OutputTime>
 {
     #[cfg(feature = "queued-api")]
     /// Create a [QueuedMonitor] from the configuration. The entrypoint of the API. The data is provided to the [Input](crate::input::EventFactory) source at creation.
@@ -437,10 +437,10 @@ impl<
 }
 
 impl<
-        Source: EventFactory + 'static,
-        Verdict: VerdictRepresentation,
-        OutputTime: OutputTimeRepresentation,
-    > ConfigBuilder<VerdictConfigured<OnlineMode, Source, Verdict>, OutputTime>
+    Source: EventFactory + 'static,
+    Verdict: VerdictRepresentation,
+    OutputTime: OutputTimeRepresentation,
+> ConfigBuilder<VerdictConfigured<OnlineMode, Source, Verdict>, OutputTime>
 {
     #[cfg(feature = "queued-api")]
     /// Create a [QueuedMonitor] from the configuration. The entrypoint of the API. The data is provided to the [Input](crate::input::EventFactory) source at creation.

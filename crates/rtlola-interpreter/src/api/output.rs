@@ -6,8 +6,8 @@ use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::marker::PhantomData;
 
-use rtlola_frontend::mir::{OutputReference, Stream, StreamReference};
 use rtlola_frontend::RtLolaMir;
+use rtlola_frontend::mir::{OutputReference, Stream, StreamReference};
 
 use crate::monitor::{Change, Total, TotalIncremental, VerdictRepresentation};
 use crate::time::{OutputTimeRepresentation, TimeConversion};

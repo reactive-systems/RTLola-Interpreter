@@ -11,7 +11,7 @@ authors = [
     "Marvin Stenger <stenger@react.uni-saarland.de>",
     "Leander Tentrup <tentrup@react.uni-saarland.de>",
 ]
-edition = "2021"
+edition = "2024"
 description = "An interpreter for RTLola specifications."
 readme = "README.md"
 homepage = "https://rtlola.org"

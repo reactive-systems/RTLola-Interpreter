@@ -15,6 +15,7 @@ use rtlola_frontend::mir::{
 use uom::si::rational64::Time as UOM_Time;
 use uom::si::time::nanosecond;
 
+use crate::Time;
 use crate::api::monitor::{Change, Instance};
 use crate::closuregen::{CompiledExpr, Expr};
 use crate::monitor::{Parameters, Tracer};
@@ -23,7 +24,6 @@ use crate::storage::{
     GlobalStore, InstanceAggregationTrait, InstanceStore, Value, WindowParameterization,
     WindowParameterizationKind,
 };
-use crate::Time;
 
 /// Enum to describe the activation condition of a stream; If the activation condition is described by a conjunction, the evaluator uses a bitset representation.
 #[derive(Debug)]
@@ -1614,8 +1614,9 @@ mod tests {
 
     #[test]
     fn test_oob_lookup() {
-        let (_, eval, start) =
-            setup("input a: UInt8\noutput b := a.offset(by: -1).defaults(to: 3)\noutput x: UInt8 @5Hz := b.hold().defaults(to: 3)");
+        let (_, eval, start) = setup(
+            "input a: UInt8\noutput b := a.offset(by: -1).defaults(to: 3)\noutput x: UInt8 @5Hz := b.hold().defaults(to: 3)",
+        );
         let mut eval = eval.into_evaluator();
         let out_ref = StreamReference::Out(1);
         let in_ref = StreamReference::In(0);
@@ -1746,8 +1747,9 @@ mod tests {
 
     #[test]
     fn test_conversion_if() {
-        let (_, eval, start) =
-            setup("input a: UInt8\noutput b: UInt16 := widen<UInt16>(if true then a else a[-1].defaults(to: 0))");
+        let (_, eval, start) = setup(
+            "input a: UInt8\noutput b: UInt16 := widen<UInt16>(if true then a else a[-1].defaults(to: 0))",
+        );
         let mut eval = eval.into_evaluator();
         let out_ref = StreamReference::Out(0);
         let in_ref = StreamReference::In(0);
@@ -1831,8 +1833,9 @@ mod tests {
 
     #[test]
     fn test_regular_lookup() {
-        let (_, eval, start) =
-            setup("input a: UInt8 output b := a.offset(by: -1).defaults(to: 5) output x: UInt8 @5Hz := b.hold().defaults(to: 3)");
+        let (_, eval, start) = setup(
+            "input a: UInt8 output b := a.offset(by: -1).defaults(to: 5) output x: UInt8 @5Hz := b.hold().defaults(to: 3)",
+        );
         let mut eval = eval.into_evaluator();
         let out_ref = StreamReference::Out(1);
         let in_ref = StreamReference::In(0);
@@ -1850,8 +1853,9 @@ mod tests {
     #[ignore] // triggers no longer store values
     #[test]
     fn test_trigger() {
-        let (_, eval, start) =
-            setup("input a: UInt8 output b := a.offset(by: -1) output x: UInt8 @5Hz := b.hold().defaults(to: 3)\n trigger x > 4");
+        let (_, eval, start) = setup(
+            "input a: UInt8 output b := a.offset(by: -1) output x: UInt8 @5Hz := b.hold().defaults(to: 3)\n trigger x > 4",
+        );
         let mut eval = eval.into_evaluator();
         let out_ref = StreamReference::Out(1);
         let trig_ref = StreamReference::Out(2);
@@ -2177,8 +2181,9 @@ mod tests {
 
     #[test]
     fn test_last_window_signed() {
-        let (_, eval, mut time) =
-            setup_time("input a: Int32\noutput b: Int32 @1Hz:= a.aggregate(over: 20s, using: last).defaults(to:0)");
+        let (_, eval, mut time) = setup_time(
+            "input a: Int32\noutput b: Int32 @1Hz:= a.aggregate(over: 20s, using: last).defaults(to:0)",
+        );
         let mut eval = eval.into_evaluator();
         time += Duration::from_secs(45);
         let out_ref = StreamReference::Out(0);
@@ -2198,8 +2203,9 @@ mod tests {
 
     #[test]
     fn test_last_window_unsigned() {
-        let (_, eval, mut time) =
-            setup_time("input a: UInt32\noutput b: UInt32 @1Hz:= a.aggregate(over: 20s, using: last).defaults(to:0)");
+        let (_, eval, mut time) = setup_time(
+            "input a: UInt32\noutput b: UInt32 @1Hz:= a.aggregate(over: 20s, using: last).defaults(to:0)",
+        );
         let mut eval = eval.into_evaluator();
         time += Duration::from_secs(45);
         let out_ref = StreamReference::Out(0);
@@ -2410,8 +2416,9 @@ mod tests {
 
     #[test]
     fn test_var_equal_input() {
-        let (_, eval, mut time) =
-            setup_time("input a: Float32\noutput b: Float32 @1Hz:= a.aggregate(over: 5s, using: var).defaults(to:0.0)");
+        let (_, eval, mut time) = setup_time(
+            "input a: Float32\noutput b: Float32 @1Hz:= a.aggregate(over: 5s, using: var).defaults(to:0.0)",
+        );
         let mut eval = eval.into_evaluator();
         time += Duration::from_secs(45);
         let out_ref = StreamReference::Out(0);
@@ -2514,8 +2521,9 @@ mod tests {
 
     #[test]
     fn test_cov() {
-        let (_, eval, mut time) =
-            setup_time("input in: Float32\n input in2: Float32\noutput t@in&in2:= (in,in2)\n output out: Float32 @1Hz := t.aggregate(over: 6s, using: cov).defaults(to: 1337.0)");
+        let (_, eval, mut time) = setup_time(
+            "input in: Float32\n input in2: Float32\noutput t@in&in2:= (in,in2)\n output out: Float32 @1Hz := t.aggregate(over: 6s, using: cov).defaults(to: 1337.0)",
+        );
         let mut eval = eval.into_evaluator();
         time += Duration::from_secs(45);
         let out_ref = StreamReference::Out(1);
@@ -2544,8 +2552,9 @@ mod tests {
 
     #[test]
     fn test_cov_2() {
-        let (_, eval, mut time) =
-            setup_time("input in: Float32\n input in2: Float32\noutput t@in&in2:= (in,in2)\n output out: Float32 @1Hz := t.aggregate(over: 5s, using: cov).defaults(to: 1337.0)");
+        let (_, eval, mut time) = setup_time(
+            "input in: Float32\n input in2: Float32\noutput t@in&in2:= (in,in2)\n output out: Float32 @1Hz := t.aggregate(over: 5s, using: cov).defaults(to: 1337.0)",
+        );
         let mut eval = eval.into_evaluator();
         time += Duration::from_secs(45);
         let out_ref = StreamReference::Out(1);
@@ -3486,11 +3495,12 @@ mod tests {
         eval.new_cycle(time);
         eval.prepare_evaluation(time);
         let window = eval.ir.sliding_windows[0].reference;
-        assert!(eval
-            .global_store
-            .get_window_collection_mut(window)
-            .window(&[Bool(false)])
-            .is_none())
+        assert!(
+            eval.global_store
+                .get_window_collection_mut(window)
+                .window(&[Bool(false)])
+                .is_none()
+        )
     }
 
     #[test]

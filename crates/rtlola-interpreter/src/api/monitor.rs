@@ -32,8 +32,8 @@ use crate::config::{Config, ExecutionMode};
 use crate::configuration::time::{OutputTimeRepresentation, RelativeFloat, TimeRepresentation};
 use crate::evaluator::{Evaluator, EvaluatorData};
 use crate::input::{EventFactory, EventFactoryError};
-use crate::schedule::schedule_manager::ScheduleManager;
 use crate::schedule::DynamicSchedule;
+use crate::schedule::schedule_manager::ScheduleManager;
 use crate::storage::Value;
 use crate::{CondSerialize, Time};
 
@@ -583,12 +583,12 @@ mod tests {
     use std::convert::Infallible;
     use std::time::{Duration, Instant};
 
+    use crate::ConfigBuilder;
     use crate::api::monitor::Change;
     use crate::config::OfflineMode;
     use crate::input::ArrayFactory;
     use crate::monitor::{Incremental, Monitor, Total, Value, VerdictRepresentation};
     use crate::time::RelativeFloat;
-    use crate::ConfigBuilder;
 
     fn setup<const N: usize, V: VerdictRepresentation>(
         spec: &str,

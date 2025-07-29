@@ -2,8 +2,8 @@ use std::cmp::Reverse;
 use std::time::Duration;
 
 use priority_queue::PriorityQueue;
-use rtlola_frontend::mir::OutputReference;
 use rtlola_frontend::RtLolaMir;
+use rtlola_frontend::mir::OutputReference;
 
 use crate::schedule::EvaluationTask;
 use crate::{Time, Value};
@@ -102,7 +102,7 @@ impl DynamicSchedule {
 
     /// Returns the next scheduled task until and including the given time
     pub(crate) fn get_next_deadline(&mut self, now: Time) -> Option<DynamicDeadline> {
-        if self.queue.peek().is_none() || self.queue.peek().unwrap().1 .0 > now {
+        if self.queue.peek().is_none() || self.queue.peek().unwrap().1.0 > now {
             return None;
         }
         let (task, task_due) = self.queue.pop().unwrap();
@@ -114,7 +114,7 @@ impl DynamicSchedule {
         let due = task_due.0;
 
         // Pop all tasks that are due at the same time
-        while self.queue.peek().is_some() && self.queue.peek().unwrap().1 .0 == due {
+        while self.queue.peek().is_some() && self.queue.peek().unwrap().1.0 == due {
             let (task, task_due) = self.queue.pop().unwrap();
             // Reschedule Task
             self.queue
@@ -138,9 +138,9 @@ impl DynamicSchedule {
 mod tests {
     use std::time::Duration;
 
-    use crate::schedule::dynamic_schedule::DynamicSchedule;
-    use crate::schedule::EvaluationTask;
     use crate::Value;
+    use crate::schedule::EvaluationTask;
+    use crate::schedule::dynamic_schedule::DynamicSchedule;
 
     #[test]
     fn test_reschedule() {
@@ -213,17 +213,21 @@ mod tests {
         let res = schedule.get_next_deadline(Duration::from_secs(20)).unwrap();
         assert_eq!(res.due, Duration::from_secs(14));
         assert_eq!(res.tasks, vec![EvaluationTask::Evaluate(2, vec![])]);
-        assert!(schedule
-            .get_next_deadline(Duration::from_secs(20))
-            .is_none());
+        assert!(
+            schedule
+                .get_next_deadline(Duration::from_secs(20))
+                .is_none()
+        );
 
         let res = schedule.get_next_deadline(Duration::from_secs(30)).unwrap();
         assert_eq!(res.due, Duration::from_secs(21));
         assert_eq!(res.tasks, vec![EvaluationTask::Evaluate(2, vec![])]);
         schedule.remove_evaluation(2, &[], Duration::from_secs(7));
-        assert!(schedule
-            .get_next_deadline(Duration::from_secs(50))
-            .is_none());
+        assert!(
+            schedule
+                .get_next_deadline(Duration::from_secs(50))
+                .is_none()
+        );
     }
 
     #[test]
@@ -248,16 +252,18 @@ mod tests {
         let res = schedule.get_next_deadline(Duration::from_secs(10)).unwrap();
         assert_eq!(res.due, Duration::from_secs(5));
         assert!(res.tasks.contains(&EvaluationTask::Evaluate(0, vec![])));
-        assert!(res
-            .tasks
-            .contains(&EvaluationTask::Evaluate(3, para.clone())));
+        assert!(
+            res.tasks
+                .contains(&EvaluationTask::Evaluate(3, para.clone()))
+        );
 
         let res = schedule.get_next_deadline(Duration::from_secs(10)).unwrap();
         assert_eq!(res.due, Duration::from_secs(6));
         assert!(res.tasks.contains(&EvaluationTask::Close(1, vec![])));
-        assert!(res
-            .tasks
-            .contains(&EvaluationTask::Evaluate(3, para.clone())));
+        assert!(
+            res.tasks
+                .contains(&EvaluationTask::Evaluate(3, para.clone()))
+        );
 
         schedule.remove_evaluation(3, &para, Duration::from_secs(1));
 

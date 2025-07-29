@@ -1,10 +1,10 @@
 use std::collections::VecDeque;
 
-use super::window::{WindowInstanceTrait, WindowIv};
 use super::Value;
+use super::window::{WindowInstanceTrait, WindowIv};
+use crate::Time;
 use crate::storage::window::{PercentileWindow, WindowGeneric};
 use crate::storage::window_aggregations::PercentileIv;
-use crate::Time;
 
 #[derive(Debug, Clone)]
 pub(crate) struct DiscreteWindowInstance<IV: WindowIv> {

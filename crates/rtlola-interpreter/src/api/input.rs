@@ -277,10 +277,10 @@ pub struct ArrayFactory<
 }
 
 impl<
-        const N: usize,
-        I: Error + Send + 'static,
-        E: TryInto<[Value; N], Error = I> + Send + CondSerialize + CondDeserialize,
-    > EventFactory for ArrayFactory<N, I, E>
+    const N: usize,
+    I: Error + Send + 'static,
+    E: TryInto<[Value; N], Error = I> + Send + CondSerialize + CondDeserialize,
+> EventFactory for ArrayFactory<N, I, E>
 {
     type CreationData = ();
     type Error = ArrayFactoryError<I>;
@@ -368,9 +368,9 @@ pub struct VectorFactory<
 }
 
 impl<
-        I: Error + Send + 'static,
-        E: TryInto<Vec<Value>, Error = I> + Send + CondSerialize + CondDeserialize,
-    > EventFactory for VectorFactory<I, E>
+    I: Error + Send + 'static,
+    E: TryInto<Vec<Value>, Error = I> + Send + CondSerialize + CondDeserialize,
+> EventFactory for VectorFactory<I, E>
 {
     type CreationData = usize;
     type Error = VectorFactoryError<I>;
