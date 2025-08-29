@@ -628,8 +628,14 @@ impl TotalOp for ArgMin {
         instances
             .into_iter()
             .filter_map(|(p, i)| i.get_value(0).map(|v| (p, v)))
-            .min_by(|(_, a): &(&[Value], Value), (_, b)| a.cmp(b))
-            .map(|(p, _)| Value::Tuple(p.into()))
+            .min_by(|(_, a), (_, b)| a.cmp(b))
+            .map(|(p, _)| {
+                if p.len() == 1 {
+                    p[0].clone()
+                } else {
+                    Value::Tuple(p.into())
+                }
+            })
             .unwrap_or(Value::None)
     }
 }
@@ -672,8 +678,14 @@ impl TotalOp for ArgMax {
         instances
             .into_iter()
             .filter_map(|(p, i)| i.get_value(0).map(|v| (p, v)))
-            .max_by(|(_, a): &(&[Value], Value), (_, b)| a.cmp(b))
-            .map(|(p, _)| Value::Tuple(p.into()))
+            .max_by(|(_, a), (_, b)| a.cmp(b))
+            .map(|(p, _)| {
+                if p.len() == 1 {
+                    p[0].clone()
+                } else {
+                    Value::Tuple(p.into())
+                }
+            })
             .unwrap_or(Value::None)
     }
 }
@@ -1490,15 +1502,9 @@ mod tests {
         let store = prepare_store(values);
 
         let argmin = Total(AllAggregation(ArgMin::neutral(&FLOAT_TY)));
-        assert_eq!(
-            argmin.get_value_without_ctx(&store),
-            Value::Tuple([Value::Unsigned(3)].into())
-        );
+        assert_eq!(argmin.get_value_without_ctx(&store), Value::Unsigned(3));
 
         let argmax = Total(AllAggregation(ArgMax::neutral(&FLOAT_TY)));
-        assert_eq!(
-            argmax.get_value_without_ctx(&store),
-            Value::Tuple([Value::Unsigned(0)].into())
-        );
+        assert_eq!(argmax.get_value_without_ctx(&store), Value::Unsigned(0));
     }
 }
