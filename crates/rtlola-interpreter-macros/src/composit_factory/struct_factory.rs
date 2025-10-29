@@ -47,7 +47,7 @@ impl StructDeriver {
 
         if included_fields.is_empty() {
             included_fields.push((
-                quote! {rtlola_interpreter::input::NoEvent},
+                quote! {rtlola_io_plugins::inputs::NoEvent},
                 Ident::new("default", Span::call_site()),
             ))
         }
@@ -57,7 +57,7 @@ impl StructDeriver {
             .map(|(ty, ident)| {
                 (
                     format_ident!("{}_factory", ident),
-                    quote! {<#ty as rtlola_interpreter::input::AssociatedEventFactory>::Factory},
+                    quote! {<#ty as rtlola_io_plugins::inputs::AssociatedEventFactory>::Factory},
                 )
             })
             .unzip();
@@ -123,17 +123,17 @@ impl ComposingDeriver for StructDeriver {
                 TokenStream2::new(),
                 quote! {
                     #(
-                        let #event = self.#factory.get_event(rtlola_interpreter::input::NoEvent)?;
+                        let #event = self.#factory.get_event(rtlola_io_plugins::inputs::NoEvent)?;
                     );*
                 },
             )
         };
 
         quote! {
-            fn get_event(&self, rec: Self::Record) -> Result<rtlola_interpreter::monitor::Event, Self::Error>{
+            fn get_event(&self, rec: Self::Record) -> Result<rtlola_io_plugins::inputs::Event, Self::Error>{
                 #deconstructor
                 #event_generator
-                Ok(rtlola_interpreter::izip!(#(#event),*).map(|(#(#names),*)| rtlola_interpreter::Value::None #(.and_then(#names))*).collect())
+                Ok(rtlola_io_plugins::izip!(#(#event),*).map(|(#(#names),*)| rtlola_io_plugins::value::Value::None #(.and_then(#names))*).collect())
             }
         }
     }

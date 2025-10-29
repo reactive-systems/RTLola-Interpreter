@@ -6,18 +6,16 @@ use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::marker::PhantomData;
 
+use rtlola_frontend::mir::{OutputReference, StreamReference};
 use rtlola_frontend::RtLolaMir;
-use rtlola_frontend::mir::{OutputReference, Stream, StreamReference};
 
-use crate::monitor::{Change, Total, TotalIncremental, VerdictRepresentation};
+use crate::outputs::{Change, Total, TotalIncremental};
 use crate::time::{OutputTimeRepresentation, TimeConversion};
-use crate::{Value, ValueConvertError};
+use crate::value::{Value, ValueConvertError};
 
 /// Extends the [VerdictFactory] trait with a new method.
-pub trait NewVerdictFactory<
-    MonitorOutput: VerdictRepresentation,
-    OutputTime: OutputTimeRepresentation,
->: VerdictFactory<MonitorOutput, OutputTime> + Sized
+pub trait NewVerdictFactory<MonitorOutput, OutputTime: OutputTimeRepresentation>:
+    VerdictFactory<MonitorOutput, OutputTime> + Sized
 {
     /// A custom data type supplied when creating the factory.
     type CreationData;
@@ -30,8 +28,7 @@ pub trait NewVerdictFactory<
 
 /// This trait provides the functionally to convert the monitor output.
 /// You can either implement this trait for your own datatype or use one of the predefined output methods from the `rtlola-io-plugins` crate.
-pub trait VerdictFactory<MonitorOutput: VerdictRepresentation, OutputTime: OutputTimeRepresentation>
-{
+pub trait VerdictFactory<MonitorOutput, OutputTime: OutputTimeRepresentation> {
     /// Type of the expected Output representation.
     type Record;
 
@@ -47,11 +44,7 @@ pub trait VerdictFactory<MonitorOutput: VerdictRepresentation, OutputTime: Outpu
 }
 
 /// A trait to annotate Self with an [VerdictFactory] that outputs Self as a Verdict.
-pub trait AssociatedVerdictFactory<
-    MonitorOutput: VerdictRepresentation,
-    OutputTime: OutputTimeRepresentation,
->
-{
+pub trait AssociatedVerdictFactory<MonitorOutput, OutputTime: OutputTimeRepresentation> {
     /// The associated factory.
     type Factory: NewVerdictFactory<MonitorOutput, OutputTime>;
 }
@@ -226,7 +219,9 @@ impl<V: FromValues> StructVerdictFactory<V> {
                             .flatten()
                             .and_then(|(_, trg_idx)| trg_idx.parse::<usize>().ok())
                             .and_then(|trg_idx| {
-                                ir.triggers.get(trg_idx).map(|trg| trg.output_reference)
+                                ir.triggers
+                                    .get(trg_idx)
+                                    .map(|trg| trg.output_reference.sr())
                             })
                     })
                     .ok_or_else(|| StructVerdictError::UnknownStream(name.to_string()))
@@ -234,10 +229,9 @@ impl<V: FromValues> StructVerdictFactory<V> {
             .collect::<Result<_, _>>()?;
         let map_inv = map.iter().enumerate().map(|(idx, sr)| (*sr, idx)).collect();
         let parameterized_streams = ir
-            .outputs
-            .iter()
+            .outputs()
             .filter(|os| os.is_parameterized())
-            .map(|o| o.reference.out_ix())
+            .map(|o| o.reference)
             .collect();
         Ok(Self {
             map,
@@ -262,16 +256,18 @@ where
             .iter()
             .map(|sr| match sr {
                 StreamReference::In(i) => StreamValue::Stream(rec.inputs[*i].clone()),
-                StreamReference::Out(o) if !self.parameterized_streams.contains(o) => {
-                    StreamValue::Stream(rec.outputs[*o][0].1.clone())
+                StreamReference::Out(OutputReference::Unparameterized(idx)) => {
+                    StreamValue::Stream(rec.unparameterized_outputs[*idx].clone())
                 }
-                StreamReference::Out(o) => StreamValue::Instances(
-                    rec.outputs[*o]
-                        .iter()
-                        .filter(|(_, value)| value.is_some())
-                        .map(|(inst, val)| (inst.clone().unwrap(), val.clone().unwrap()))
-                        .collect(),
-                ),
+                StreamReference::Out(OutputReference::Parameterized(idx)) => {
+                    StreamValue::Instances(
+                        rec.parameterized_outputs[*idx]
+                            .iter()
+                            .filter(|(_, value)| value.is_some())
+                            .map(|(inst, val)| (inst.clone().unwrap(), val.clone().unwrap()))
+                            .collect(),
+                    )
+                }
             })
             .collect();
         let time = O::into(ts);

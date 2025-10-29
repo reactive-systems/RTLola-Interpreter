@@ -12,10 +12,6 @@ use clap_complete::shells::*;
 use human_panic::setup_panic;
 use rtlola_interpreter::config::{ExecutionMode, OfflineMode, OnlineMode};
 use rtlola_interpreter::rtlola_frontend;
-use rtlola_interpreter::time::{
-    parse_float_time, AbsoluteFloat, AbsoluteRfc, DelayTime, OffsetFloat, OffsetNanos, RealTime,
-    RelativeFloat, RelativeNanos,
-};
 use rtlola_io_plugins::inputs::csv_plugin::{CsvEventSource, CsvInputSourceKind};
 #[cfg(feature = "pcap_interface")]
 use rtlola_io_plugins::inputs::pcap_plugin::{PcapEventSource, PcapInputSource};
@@ -24,6 +20,10 @@ use rtlola_io_plugins::outputs::json_plugin::JsonFactory;
 use rtlola_io_plugins::outputs::log_printer::LogPrinter;
 use rtlola_io_plugins::outputs::statistics_plugin::StatisticsVerdictSink;
 use rtlola_io_plugins::outputs::VerbosityAnnotations;
+use rtlola_io_plugins::time::{
+    parse_float_time, AbsoluteFloat, AbsoluteRfc, DelayTime, OffsetFloat, OffsetNanos, RealTime,
+    RelativeFloat, RelativeNanos,
+};
 use termcolor::{Ansi, NoColor};
 
 use crate::config::{Config, EventSourceConfig, Statistics, Verbosity};

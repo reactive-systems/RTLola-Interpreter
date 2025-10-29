@@ -14,9 +14,10 @@ use etherparse::{
 };
 use ip_network::IpNetwork;
 use pcap::{Activated, Capture, Device, Error as PCAPError, Packet};
-use rtlola_interpreter::input::{EventFactoryError, InputMap, ValueGetter};
-use rtlola_interpreter::time::TimeRepresentation;
-use rtlola_interpreter::Value;
+
+use crate::inputs::{EventFactoryError, InputMap, ValueGetter};
+use crate::time::TimeRepresentation;
+use crate::value::Value;
 
 use super::EventSource;
 

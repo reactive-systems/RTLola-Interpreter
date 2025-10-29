@@ -5,13 +5,17 @@ use std::time::SystemTime;
 
 use rtlola_frontend::mir::RtLolaMir;
 
+use crate::Monitor;
 #[cfg(feature = "queued-api")]
 use crate::QueuedMonitor;
 use crate::config::{Config, ExecutionMode, MonitorConfig, OfflineMode, OnlineMode};
-use crate::configuration::time::{OutputTimeRepresentation, RelativeFloat, TimeRepresentation};
-use crate::input::{ArrayFactory, EventFactory, EventFactoryError, InputMap, MappedFactory};
-use crate::monitor::{NoTracer, Tracer, TracingVerdict, VerdictRepresentation};
-use crate::{CondDeserialize, CondSerialize, Monitor, Value};
+use crate::monitor::RawVerdict;
+use rtlola_io_plugins::inputs::{
+    ArrayFactory, EventFactory, EventFactoryError, InputMap, MappedFactory, VectorFactory,
+};
+use rtlola_io_plugins::outputs::{Tracer, TracingVerdict, VerdictRepresentation};
+use rtlola_io_plugins::time::{OutputTimeRepresentation, RelativeFloat, TimeRepresentation};
+use rtlola_io_plugins::{CondDeserialize, CondSerialize, value::Value};
 
 /* Type state of shared config */
 /// Represents a state of the [ConfigBuilder]
@@ -70,9 +74,9 @@ impl<Source: EventFactory, Verdict: VerdictRepresentation, Mode: ExecutionMode> 
 /// An example construction of the API:
 /// ````
 /// use std::convert::Infallible;
-/// use rtlola_interpreter::monitor::Incremental;
-/// use rtlola_interpreter::input::ArrayFactory;
-/// use rtlola_interpreter::time::RelativeFloat;
+/// use rtlola_io_plugins::outputs::Incremental;
+/// use rtlola_io_plugins::inputs::ArrayFactory;
+/// use rtlola_io_plugins::time::RelativeFloat;
 /// use rtlola_interpreter::{ConfigBuilder, Monitor, Value};
 ///
 /// let monitor: Monitor<_, _, Incremental, _> = ConfigBuilder::new()
@@ -263,6 +267,30 @@ impl<Mode: ExecutionMode, OutputTime: OutputTimeRepresentation>
         }
     }
 
+    /// Use the predefined [VectorFactory] method to provide inputs to the API.
+    pub fn with_vector_events<
+        I: Error + Send + 'static,
+        E: TryInto<Vec<Value>, Error = I> + CondSerialize + CondDeserialize + Send,
+    >(
+        self,
+    ) -> ConfigBuilder<InputConfigured<Mode, VectorFactory<I, E>>, OutputTime> {
+        let ConfigBuilder {
+            output_time_representation,
+            start_time,
+            state: ModeConfigured { ir, mode },
+        } = self;
+
+        ConfigBuilder {
+            output_time_representation,
+            start_time,
+            state: InputConfigured {
+                ir,
+                mode,
+                source: PhantomData,
+            },
+        }
+    }
+
     /// Use the predefined [MappedFactory] method to provide inputs to the API.
     /// Requires implementing [InputMap] for your type defining how the values of input streams are extracted from it.
     pub fn with_mapped_events<Inner: InputMap>(
@@ -333,9 +361,9 @@ impl<Mode: ExecutionMode, OutputTime: OutputTimeRepresentation, Source: EventFac
 }
 
 impl<
-    Source: EventFactory + 'static,
+    Source: EventFactory,
     Mode: ExecutionMode,
-    Verdict: VerdictRepresentation<Tracing = NoTracer>,
+    Verdict: VerdictRepresentation,
     OutputTime: OutputTimeRepresentation,
 > ConfigBuilder<VerdictConfigured<Mode, Source, Verdict>, OutputTime>
 {
@@ -371,7 +399,7 @@ impl<
 impl<
     Source: EventFactory + 'static,
     Mode: ExecutionMode,
-    Verdict: VerdictRepresentation,
+    Verdict: VerdictRepresentation + for<'a> From<RawVerdict<'a>>,
     OutputTime: OutputTimeRepresentation,
 > ConfigBuilder<VerdictConfigured<Mode, Source, Verdict>, OutputTime>
 {
@@ -411,7 +439,7 @@ impl<
 impl<
     Source: EventFactory + 'static,
     SourceTime: TimeRepresentation,
-    Verdict: VerdictRepresentation,
+    Verdict: VerdictRepresentation + for<'a> From<RawVerdict<'a>> + 'static,
     OutputTime: OutputTimeRepresentation,
 > ConfigBuilder<VerdictConfigured<OfflineMode<SourceTime>, Source, Verdict>, OutputTime>
 {
@@ -438,7 +466,7 @@ impl<
 
 impl<
     Source: EventFactory + 'static,
-    Verdict: VerdictRepresentation,
+    Verdict: VerdictRepresentation + for<'a> From<RawVerdict<'a>> + 'static,
     OutputTime: OutputTimeRepresentation,
 > ConfigBuilder<VerdictConfigured<OnlineMode, Source, Verdict>, OutputTime>
 {

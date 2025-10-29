@@ -6,8 +6,8 @@ use either::Either;
 use priority_queue::PriorityQueue;
 use rtlola_frontend::mir::{
     DiscreteWindow as MirDiscreteWindow, InputReference, MemorizationBound, Origin,
-    OutputReference, OutputStream, PacingType, RtLolaMir, SlidingWindow as MirSlidingWindow,
-    Stream, StreamAccessKind, StreamReference, Type, WindowReference,
+    OutputReference, PacingType, RtLolaMir, SlidingWindow as MirSlidingWindow, Stream,
+    StreamAccessKind, StreamReference, Type, WindowReference,
 };
 
 use super::Value;
@@ -562,9 +562,6 @@ pub(crate) struct GlobalStore {
     /// Access by stream reference.
     inputs: Vec<InstanceStore>,
 
-    /// Transforms a output stream reference into the respective index of the stream vectors ((non-)parametrized).
-    pub(crate) stream_index_map: Vec<usize>,
-
     /// Non-parametrized outputs. Access by the index stored in the stream_index_map.
     /// A typical access looks like this: `np_outputs[stream_index_map[output_reference]]`
     np_outputs: Vec<InstanceStore>,
@@ -619,22 +616,6 @@ impl GlobalStore {
     ///  # Arguments
     /// * `ir` - An intermediate representation of the specification
     pub(crate) fn new(ir: &RtLolaMir) -> GlobalStore {
-        //Create stream index map
-        let mut stream_index_map: Vec<Option<usize>> = vec![None; ir.outputs.len()];
-
-        let (ps, nps): (Vec<&OutputStream>, Vec<&OutputStream>) =
-            ir.outputs.iter().partition(|o| o.is_parameterized());
-        let ps_refs: Vec<StreamReference> = ps.iter().map(|o| o.reference).collect();
-
-        for (np_ix, o) in nps.iter().enumerate() {
-            stream_index_map[o.reference.out_ix()] = Some(np_ix);
-        }
-        for (p_ix, o) in ps.iter().enumerate() {
-            stream_index_map[o.reference.out_ix()] = Some(p_ix);
-        }
-        debug_assert!(stream_index_map.iter().all(Option::is_some));
-        let stream_index_map = stream_index_map.into_iter().flatten().collect();
-
         //Create window index map
         let mut window_index_map: Vec<Option<usize>> = vec![None; ir.sliding_windows.len()];
         let mut window_parameterization: Vec<Option<WindowParameterization>> =
@@ -668,8 +649,14 @@ impl GlobalStore {
             };
 
             let (idx, kind) = match (
-                ps_refs.contains(&window.target),
-                ps_refs.contains(&window.caller) && !is_global,
+                matches!(
+                    window.target,
+                    StreamReference::Out(OutputReference::Parameterized(_))
+                ),
+                matches!(
+                    window.caller,
+                    StreamReference::Out(OutputReference::Parameterized(_))
+                ) && !is_global,
             ) {
                 (false, true) => {
                     p_sliding_windows.push(window);
@@ -719,19 +706,20 @@ impl GlobalStore {
         let mut p_discrete_windows: Vec<&MirDiscreteWindow> = vec![];
         let both_p_discrete_windows: Vec<&MirDiscreteWindow> = vec![];
         for window in ir.discrete_windows.iter() {
-            let (idx, kind) = if ps_refs.contains(&window.target) {
-                p_discrete_windows.push(window);
-                (
-                    p_discrete_windows.len() - 1,
-                    WindowParameterizationKind::Target,
-                )
-            } else {
-                np_discrete_windows.push(window);
-                (
-                    np_discrete_windows.len() - 1,
-                    WindowParameterizationKind::None,
-                )
-            };
+            let (idx, kind) =
+                if let StreamReference::Out(OutputReference::Parameterized(_)) = window.target {
+                    p_discrete_windows.push(window);
+                    (
+                        p_discrete_windows.len() - 1,
+                        WindowParameterizationKind::Target,
+                    )
+                } else {
+                    np_discrete_windows.push(window);
+                    (
+                        np_discrete_windows.len() - 1,
+                        WindowParameterizationKind::None,
+                    )
+                };
             discrete_window_index_map[window.reference.idx()] = Some(idx);
             // discrete windows do not depend on start time of the window so they are always regarded as global
             discrete_window_parameterization[window.reference.idx()] =
@@ -746,11 +734,13 @@ impl GlobalStore {
                 .flatten()
                 .collect();
 
-        let np_outputs = nps
+        let np_outputs = ir
+            .unparameterized_outputs
             .iter()
             .map(|o| InstanceStore::new(&o.ty, o.memory_bound, !o.is_spawned()))
             .collect();
-        let p_outputs = ps
+        let p_outputs = ir
+            .parameterized_outputs
             .iter()
             .map(|o| InstanceCollection::new(&o.ty, o.memory_bound))
             .collect();
@@ -812,7 +802,6 @@ impl GlobalStore {
 
         GlobalStore {
             inputs,
-            stream_index_map,
             np_outputs,
             p_outputs,
             window_index_map,
@@ -842,33 +831,26 @@ impl GlobalStore {
     }
 
     /// Returns the storage of an output stream instance
-    /// Note: OutputReference *must* point to non-parameterized stream
-    pub(crate) fn get_out_instance(&self, inst: OutputReference) -> &InstanceStore {
-        let ix = inst;
-        &self.np_outputs[self.stream_index_map[ix]]
+    pub(crate) fn get_out_instance(&self, inst: usize) -> &InstanceStore {
+        &self.np_outputs[inst]
     }
 
     /// Returns all InstanceStores of this output as an [InstanceCollection]
-    /// Note: OutputReference *must* point to parameterized stream
-    pub(crate) fn get_out_instance_collection(&self, inst: OutputReference) -> &InstanceCollection {
-        &self.p_outputs[self.stream_index_map[inst]]
+    pub(crate) fn get_out_instance_collection(&self, inst: usize) -> &InstanceCollection {
+        &self.p_outputs[inst]
     }
 
     /// Returns the storage of an output stream instance (mutable)
-    /// Note: OutputReference *must* point to non-parameterized stream
-    pub(crate) fn get_out_instance_mut(&mut self, inst: OutputReference) -> &mut InstanceStore {
-        let ix = inst;
-        &mut self.np_outputs[self.stream_index_map[ix]]
+    pub(crate) fn get_out_instance_mut(&mut self, inst: usize) -> &mut InstanceStore {
+        &mut self.np_outputs[inst]
     }
 
     /// Returns all InstanceStores (mutable) of this output as an [InstanceCollection]
-    /// Note: OutputReference *must* point to parameterized stream
     pub(crate) fn get_out_instance_collection_mut(
         &mut self,
-        inst: OutputReference,
+        inst: usize,
     ) -> &mut InstanceCollection {
-        let ix = inst;
-        &mut self.p_outputs[self.stream_index_map[ix]]
+        &mut self.p_outputs[inst]
     }
 
     /// Returns the storage of a sliding window instance

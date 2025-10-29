@@ -28,13 +28,11 @@
 // Public exports
 use std::time::Duration;
 
-// Reexport itertools helper for macros
-pub use itertools::izip;
 // Reexport Frontend
 pub use rtlola_frontend;
 pub use rtlola_frontend::mir as rtlola_mir;
 
-pub use crate::api::input::ValueGetter;
+pub use rtlola_io_plugins::inputs::ValueGetter;
 // Serialize and Deserialize traits for serde support
 pub use crate::api::monitor;
 pub use crate::api::monitor::Monitor;
@@ -42,10 +40,9 @@ pub use crate::api::monitor::Monitor;
 pub use crate::api::queued;
 #[cfg(feature = "queued-api")]
 pub use crate::api::queued::QueuedMonitor;
-pub use crate::api::{input, output};
+pub use crate::configuration::config;
 pub use crate::configuration::config_builder::ConfigBuilder;
-pub use crate::configuration::{config, time};
-pub use crate::storage::{Value, ValueConvertError};
+pub use rtlola_io_plugins::value::{Value, ValueConvertError};
 
 mod api;
 mod closuregen;
@@ -58,32 +55,3 @@ mod tests;
 
 /// The internal time representation.
 pub type Time = Duration;
-
-#[cfg(feature = "serde")]
-use serde::{Deserialize, Serialize};
-
-/// A helper trait to conditionally require a `serde::Serialize` as a trait bound when the `serde` feature is activated.
-#[cfg(feature = "serde")]
-pub trait CondSerialize: Serialize {}
-
-#[cfg(not(feature = "serde"))]
-/// A helper trait to conditionally require a `serde::Serialize` as a trait bound when the `serde` feature is activated.
-pub trait CondSerialize {}
-
-#[cfg(feature = "serde")]
-impl<T: Serialize> CondSerialize for T {}
-#[cfg(not(feature = "serde"))]
-impl<T> CondSerialize for T {}
-
-#[cfg(feature = "serde")]
-/// A helper trait to conditionally require a `serde::Deserialize` as a trait bound when the `serde` feature is activated.
-pub trait CondDeserialize: for<'a> Deserialize<'a> {}
-
-#[cfg(not(feature = "serde"))]
-/// A helper trait to conditionally require a `serde::Deserialize` as a trait bound when the `serde` feature is activated.
-pub trait CondDeserialize {}
-
-#[cfg(feature = "serde")]
-impl<T: for<'a> Deserialize<'a>> CondDeserialize for T {}
-#[cfg(not(feature = "serde"))]
-impl<T> CondDeserialize for T {}

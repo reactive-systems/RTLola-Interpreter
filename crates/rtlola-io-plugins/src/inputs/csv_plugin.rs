@@ -11,11 +11,12 @@ use std::path::PathBuf;
 use csv::{
     ByteRecord, Reader as CSVReader, ReaderBuilder, Result as ReaderResult, StringRecord, Trim,
 };
-use rtlola_interpreter::input::{EventFactoryError, InputMap, ValueGetter};
-use rtlola_interpreter::rtlola_frontend::mir::InputStream;
-use rtlola_interpreter::rtlola_mir::{RtLolaMir, Type};
-use rtlola_interpreter::time::TimeRepresentation;
-use rtlola_interpreter::Value;
+use rtlola_frontend::mir::{InputStream, Type};
+use rtlola_frontend::RtLolaMir;
+
+use crate::inputs::{EventFactoryError, InputMap, ValueGetter};
+use crate::time::TimeRepresentation;
+use crate::value::Value;
 
 use super::EventSource;
 

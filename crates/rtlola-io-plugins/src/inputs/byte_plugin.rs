@@ -4,8 +4,8 @@ use std::fmt::Debug;
 use std::io::ErrorKind;
 use std::marker::PhantomData;
 
-use rtlola_interpreter::input::{AssociatedEventFactory, EventFactory};
-use rtlola_interpreter::time::TimeRepresentation;
+use crate::inputs::{AssociatedEventFactory, EventFactory};
+use crate::time::TimeRepresentation;
 use serde::{Deserialize, Serialize};
 use time_converter::TimeConverter;
 

@@ -1,14 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use rtlola_interpreter::monitor::{TotalIncremental, Verdicts};
-use rtlola_interpreter::output::{
-    FromValuesError, StructVerdictError, StructVerdictFactory, VerdictFactory,
-};
 use rtlola_interpreter::rtlola_frontend::ParserConfig;
-use rtlola_interpreter::time::RelativeFloat;
 use rtlola_interpreter::ConfigBuilder;
 use rtlola_interpreter_macros::{ValueFactory, VerdictFactory};
+use rtlola_io_plugins::outputs::factory::{
+    FromValuesError, StructVerdictError, StructVerdictFactory, VerdictFactory,
+};
+use rtlola_io_plugins::outputs::{TotalIncremental, Verdicts};
+use rtlola_io_plugins::time::RelativeFloat;
 
 #[test]
 fn complex_types() {

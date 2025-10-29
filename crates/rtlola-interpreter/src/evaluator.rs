@@ -9,16 +9,15 @@ use itertools::Itertools;
 use num::traits::Inv;
 use rtlola_frontend::mir::{
     ActivationCondition as Activation, InputReference, OutputKind, OutputReference, PacingLocality,
-    PacingType, RtLolaMir, Stream, StreamReference, Task, TimeDrivenStream, Trigger,
-    TriggerReference, WindowReference,
+    PacingType, RtLolaMir, StreamReference, Task, TimeDrivenStream, Trigger, TriggerReference,
+    WindowReference,
 };
+use rtlola_io_plugins::outputs::{Change, Instance, Parameters, Tracer};
 use uom::si::rational64::Time as UOM_Time;
 use uom::si::time::nanosecond;
 
 use crate::Time;
-use crate::api::monitor::{Change, Instance};
 use crate::closuregen::{CompiledExpr, Expr};
-use crate::monitor::{Parameters, Tracer};
 use crate::schedule::{DynamicSchedule, EvaluationTask};
 use crate::storage::{
     GlobalStore, InstanceAggregationTrait, InstanceStore, Value, WindowParameterization,
@@ -54,6 +53,8 @@ pub(crate) struct EvaluatorData {
     closing_streams: Vec<OutputReference>,
     ir: RtLolaMir,
     dyn_schedule: Rc<RefCell<DynamicSchedule>>,
+    oref2idx: HashMap<OutputReference, usize>,
+    idx2oref: HashMap<usize, OutputReference>,
 }
 
 #[allow(missing_debug_implementations)]
@@ -92,6 +93,8 @@ pub(crate) struct Evaluator {
     ir: &'static RtLolaMir,
     dyn_schedule: &'static RefCell<DynamicSchedule>,
     raw_data: *mut EvaluatorData,
+    oref2idx: &'static HashMap<OutputReference, usize>,
+    idx2oref: &'static HashMap<usize, OutputReference>,
 }
 
 pub(crate) struct EvaluationContext<'e> {
@@ -101,21 +104,26 @@ pub(crate) struct EvaluationContext<'e> {
     fresh_outputs: &'e BitSet,
     pub(crate) parameter: &'e [Value],
     pub(crate) lambda_parameter: Option<&'e [Value]>,
+    oref2idx: &'e HashMap<OutputReference, usize>,
 }
 
 impl EvaluatorData {
     pub(crate) fn new(ir: RtLolaMir, dyn_schedule: Rc<RefCell<DynamicSchedule>>) -> Self {
+        let (oref2idx, idx2oref): (HashMap<_, _>, HashMap<_, _>) = ir
+            .outputs()
+            .enumerate()
+            .map(|(idx, o)| ((o.reference, idx), (idx, o.reference)))
+            .collect();
+
         // Layers of event based output streams
         let layers: Vec<Vec<Task>> = ir.get_event_driven_layers();
         let closing_streams = ir
-            .outputs
-            .iter()
+            .outputs()
             .filter(|s| s.close.condition.is_some())
-            .map(|s| s.reference.out_ix())
+            .map(|s| s.reference)
             .collect();
         let stream_acs = ir
-            .outputs
-            .iter()
+            .outputs()
             .map(|o| match &o.eval.eval_pacing {
                 PacingType::GlobalPeriodic(_) | PacingType::LocalPeriodic(_) => {
                     ActivationConditionOp::TimeDriven
@@ -125,8 +133,7 @@ impl EvaluatorData {
             })
             .collect();
         let spawn_acs = ir
-            .outputs
-            .iter()
+            .outputs()
             .map(|o| match &o.spawn.pacing {
                 PacingType::GlobalPeriodic(_) | PacingType::LocalPeriodic(_) => {
                     ActivationConditionOp::TimeDriven
@@ -136,8 +143,7 @@ impl EvaluatorData {
             })
             .collect();
         let close_acs = ir
-            .outputs
-            .iter()
+            .outputs()
             .map(|o| match &o.close.pacing {
                 PacingType::GlobalPeriodic(_) | PacingType::LocalPeriodic(_) => {
                     ActivationConditionOp::TimeDriven
@@ -149,11 +155,11 @@ impl EvaluatorData {
 
         let global_store = GlobalStore::new(&ir);
         let fresh_inputs = BitSet::with_capacity(ir.inputs.len());
-        let fresh_outputs = BitSet::with_capacity(ir.outputs.len());
-        let spawned_outputs = BitSet::with_capacity(ir.outputs.len());
-        let closed_outputs = BitSet::with_capacity(ir.outputs.len());
-        let fresh_triggers = BitSet::with_capacity(ir.outputs.len());
-        let mut triggers = vec![None; ir.outputs.len()];
+        let fresh_outputs = BitSet::with_capacity(ir.outputs().count());
+        let spawned_outputs = BitSet::with_capacity(ir.outputs().count());
+        let closed_outputs = BitSet::with_capacity(ir.outputs().count());
+        let fresh_triggers = BitSet::with_capacity(ir.outputs().count());
+        let mut triggers = vec![None; ir.outputs().count()];
 
         let stream_windows = ir
             .sliding_windows
@@ -169,11 +175,11 @@ impl EvaluatorData {
             .into_group_map();
 
         for t in &ir.triggers {
-            triggers[t.output_reference.out_ix()] = Some(*t);
+            triggers[oref2idx[&t.output_reference]] = Some(*t);
         }
-        let mut time_driven_streams = vec![None; ir.outputs.len()];
+        let mut time_driven_streams = vec![None; ir.outputs().count()];
         for t in &ir.time_driven {
-            time_driven_streams[t.reference.out_ix()] = Some(*t);
+            time_driven_streams[oref2idx[&t.reference.out_ix()]] = Some(*t);
         }
         EvaluatorData {
             layers,
@@ -193,6 +199,8 @@ impl EvaluatorData {
             closing_streams,
             ir,
             dyn_schedule,
+            oref2idx,
+            idx2oref,
         }
     }
 
@@ -206,8 +214,7 @@ impl EvaluatorData {
         //Compile expressions
         let compiled_stream_exprs = leaked_data
             .ir
-            .outputs
-            .iter()
+            .outputs()
             .map(|o| {
                 let clauses = o
                     .eval
@@ -242,28 +249,29 @@ impl EvaluatorData {
 
         let compiled_spawn_exprs = leaked_data
             .ir
-            .outputs
+            .unparameterized_outputs
             .iter()
-            .map(
-                |o| match (o.spawn.expression.as_ref(), o.spawn.condition.as_ref()) {
-                    (None, None) => CompiledExpr::new(|_| Value::Tuple(vec![].into_boxed_slice())),
-                    (Some(target), None) => target.clone().compile(),
-                    (None, Some(condition)) => CompiledExpr::create_filter(
+            .map(|o| match o.spawn.condition.as_ref() {
+                None => CompiledExpr::new(|_| Value::Tuple(vec![].into_boxed_slice())),
+                Some(condition) => CompiledExpr::create_filter(
+                    condition.clone().compile(),
+                    CompiledExpr::new(|_| Value::Tuple(vec![].into_boxed_slice())),
+                ),
+            })
+            .chain(leaked_data.ir.parameterized_outputs.iter().map(|o| {
+                match o.spawn.condition.as_ref() {
+                    None => o.spawn_expr.clone().compile(),
+                    Some(condition) => CompiledExpr::create_filter(
                         condition.clone().compile(),
-                        CompiledExpr::new(|_| Value::Tuple(vec![].into_boxed_slice())),
+                        o.spawn_expr.clone().compile(),
                     ),
-                    (Some(target), Some(condition)) => CompiledExpr::create_filter(
-                        condition.clone().compile(),
-                        target.clone().compile(),
-                    ),
-                },
-            )
+                }
+            }))
             .collect();
 
         let compiled_close_exprs = leaked_data
             .ir
-            .outputs
-            .iter()
+            .outputs()
             .map(|o| {
                 o.close
                     .condition
@@ -294,6 +302,8 @@ impl EvaluatorData {
             ir: &leaked_data.ir,
             dyn_schedule: &leaked_data.dyn_schedule,
             raw_data: heap_ptr,
+            oref2idx: &leaked_data.oref2idx,
+            idx2oref: &leaked_data.idx2oref,
         }
     }
 }
@@ -317,20 +327,21 @@ impl Evaluator {
     /// NOT for external use because the values are volatile
     pub(crate) fn peek_fresh_outputs(&self) -> Vec<(OutputReference, Vec<Change>)> {
         self.ir
-            .outputs
-            .iter()
+            .outputs()
             .filter_map(|o| {
                 let stream = o.reference;
-                let out_ix = o.reference.out_ix();
+                let out_ix = self.oref2idx[&stream];
                 let changes = if o.is_parameterized() {
-                    let instances = self.global_store.get_out_instance_collection(out_ix);
+                    let instances = self
+                        .global_store
+                        .get_out_instance_collection(stream.parameterized_idx());
                     instances
                         .spawned()
                         .map(|p| Change::Spawn(p.clone()))
                         .chain(instances.fresh().map(|p| {
                             Change::Value(
                                 Some(p.clone()),
-                                self.peek_value(stream, p, 0).expect("Marked as fresh"),
+                                self.peek_value(stream.sr(), p, 0).expect("Marked as fresh"),
                             )
                         }))
                         .chain(instances.closed().map(|p| Change::Close(p.clone())))
@@ -343,7 +354,8 @@ impl Evaluator {
                     if self.fresh_outputs.contains(out_ix) {
                         res.push(Change::Value(
                             Some(vec![]),
-                            self.peek_value(stream, &[], 0).expect("Marked as fresh"),
+                            self.peek_value(stream.sr(), &[], 0)
+                                .expect("Marked as fresh"),
                         ));
                     }
                     if self.closed_outputs.contains(out_ix) {
@@ -353,15 +365,13 @@ impl Evaluator {
                 } else if self.fresh_outputs.contains(out_ix) {
                     vec![Change::Value(
                         None,
-                        self.peek_value(stream, &[], 0).expect("Marked as fresh"),
+                        self.peek_value(stream.sr(), &[], 0)
+                            .expect("Marked as fresh"),
                     )]
                 } else {
                     vec![]
                 };
-                changes
-                    .is_empty()
-                    .not()
-                    .then(|| (o.reference.out_ix(), changes))
+                changes.is_empty().not().then(|| (o.reference, changes))
             })
             .collect()
     }
@@ -372,7 +382,7 @@ impl Evaluator {
     ) -> Vec<(OutputReference, Parameters, String)> {
         self.peek_fresh_outputs()
             .into_iter()
-            .filter(|(o_ref, _)| matches!(self.ir.outputs[*o_ref].kind, OutputKind::Trigger(_)))
+            .filter(|(o_ref, _)| matches!(self.ir.output(o_ref.sr()).kind, OutputKind::Trigger(_)))
             .flat_map(|(o_ref, changes)| {
                 changes.into_iter().filter_map(move |change| match change {
                     Change::Value(parameters, Value::Str(msg)) => {
@@ -411,35 +421,35 @@ impl Evaluator {
         self.ir
             .inputs
             .iter()
-            .map(|elem| self.peek_value(elem.reference, &[], 0))
+            .map(|elem| self.peek_value(StreamReference::In(elem.reference), &[], 0))
             .collect()
     }
 
     /// NOT for external use because the values are volatile
-    pub(crate) fn peek_outputs(&self) -> Vec<Vec<Instance>> {
+    pub(crate) fn peek_unparameterized_outputs(&self) -> Vec<Option<Value>> {
         self.ir
-            .outputs
+            .unparameterized_outputs
+            .iter()
+            .map(|elem| self.peek_value(elem.reference.sr(), &[], 0))
+            .collect()
+    }
+
+    /// NOT for external use because the values are volatile
+    pub(crate) fn peek_parameterized_outputs(&self) -> Vec<Vec<Instance>> {
+        self.ir
+            .parameterized_outputs
             .iter()
             .map(|elem| {
-                if elem.is_parameterized() {
-                    let ix = elem.reference.out_ix();
-                    let values: Vec<Instance> = self
-                        .global_store
-                        .get_out_instance_collection(ix)
-                        .all_parameter()
-                        .map(|para| {
-                            (
-                                Some(para.clone()),
-                                self.peek_value(elem.reference, para.as_ref(), 0),
-                            )
-                        })
-                        .collect();
-                    values
-                } else if elem.is_spawned() {
-                    vec![(Some(vec![]), self.peek_value(elem.reference, &[], 0))]
-                } else {
-                    vec![(None, self.peek_value(elem.reference, &[], 0))]
-                }
+                self.global_store
+                    .get_out_instance_collection(elem.reference.parameterized_idx())
+                    .all_parameter()
+                    .map(|para| {
+                        (
+                            Some(para.clone()),
+                            self.peek_value(elem.reference.sr(), para.as_ref(), 0),
+                        )
+                    })
+                    .collect()
             })
             .collect()
     }
@@ -475,7 +485,7 @@ impl Evaluator {
             self.eval_event_driven_layer(layer, ts, tracer);
         }
         for close in self.closing_streams {
-            let ac = &self.close_activation_conditions[*close];
+            let ac = &self.close_activation_conditions[self.oref2idx[close]];
             if ac.is_eventdriven() && ac.eval(self.fresh_inputs) {
                 self.eval_close_instances(*close, ts, tracer);
             }
@@ -499,7 +509,7 @@ impl Evaluator {
             "tried to spawn stream that should not be spawned"
         );
 
-        let expr = self.compiled_spawn_exprs[output].clone();
+        let expr = self.compiled_spawn_exprs[self.oref2idx[&output]].clone();
         let parameter = vec![];
         let ctx = self.as_EvaluationContext(&parameter, ts);
         let res = expr.execute(&ctx);
@@ -512,7 +522,9 @@ impl Evaluator {
 
         if stream.is_parameterized() {
             debug_assert!(!parameter_values.is_empty());
-            let instances = self.global_store.get_out_instance_collection_mut(output);
+            let instances = self
+                .global_store
+                .get_out_instance_collection_mut(output.parameterized_idx());
             if instances.contains(parameter_values.as_slice()) {
                 // instance already exists -> nothing to do
                 return;
@@ -520,7 +532,9 @@ impl Evaluator {
             instances.create_instance(parameter_values.as_slice());
         } else {
             debug_assert!(parameter_values.is_empty());
-            let inst = self.global_store.get_out_instance_mut(output);
+            let inst = self
+                .global_store
+                .get_out_instance_mut(output.unparameterized_idx());
             if inst.is_active() {
                 // instance already exists -> nothing to do
                 return;
@@ -532,7 +546,7 @@ impl Evaluator {
         let mut schedule = (*self.dyn_schedule).borrow_mut();
 
         // Schedule instance evaluation if stream is periodic
-        if let Some(tds) = self.time_driven_streams[output] {
+        if let Some(tds) = self.time_driven_streams[self.oref2idx[&output]] {
             // Schedule eval if it has local pacing
             if tds.locality == PacingLocality::Local {
                 schedule.schedule_evaluation(
@@ -556,14 +570,14 @@ impl Evaluator {
             schedule.schedule_close(output, parameter_values.as_slice(), ts, period);
         }
 
-        self.spawned_outputs.insert(output);
+        self.spawned_outputs.insert(self.oref2idx[&output]);
     }
 
     fn spawn_windows(&mut self, stream: OutputReference, parameter_values: &[Value], ts: Time) {
-        let stream = &self.ir.outputs[stream];
+        let stream = &self.ir.output(stream.sr());
         let own_windows: Vec<WindowReference> = self
             .stream_windows
-            .get(&stream.reference)
+            .get(&stream.as_stream_ref())
             .map(|windows| windows.to_vec())
             .unwrap_or_default();
 
@@ -585,8 +599,8 @@ impl Evaluator {
                             self.fresh_inputs.contains(ix),
                         ),
                         StreamReference::Out(ix) => (
-                            self.global_store.get_out_instance(ix),
-                            self.fresh_outputs.contains(ix),
+                            self.global_store.get_out_instance(ix.unparameterized_idx()),
+                            self.fresh_outputs.contains(self.oref2idx[&ix]),
                         ),
                     };
                     let target_value = fresh.then(|| inst.get_value(0).unwrap());
@@ -604,7 +618,7 @@ impl Evaluator {
                     // activate all windows registered now
                     let fresh_values = self
                         .global_store
-                        .get_out_instance_collection(target.out_ix())
+                        .get_out_instance_collection(target.out_ix().parameterized_idx())
                         .fresh_values();
                     self.global_store
                         .get_window_collection_mut(win_ref)
@@ -619,8 +633,8 @@ impl Evaluator {
                             self.fresh_inputs.contains(ix),
                         ),
                         StreamReference::Out(ix) => (
-                            self.global_store.get_out_instance(ix),
-                            self.fresh_outputs.contains(ix),
+                            self.global_store.get_out_instance(ix.unparameterized_idx()),
+                            self.fresh_outputs.contains(self.oref2idx[&ix]),
                         ),
                     };
                     let target_value = fresh.then(|| inst.get_value(0).unwrap());
@@ -639,7 +653,7 @@ impl Evaluator {
                     // create and activate a new set of sliding windows over all available target instances
                     let fresh_values = self
                         .global_store
-                        .get_out_instance_collection(target.out_ix())
+                        .get_out_instance_collection(target.out_ix().parameterized_idx())
                         .fresh_values();
                     let windows = self
                         .global_store
@@ -689,7 +703,7 @@ impl Evaluator {
     fn eval_close(&mut self, output: OutputReference, parameter: &[Value], ts: Time) {
         let stream = self.ir.output(StreamReference::Out(output));
 
-        let expr = self.compiled_close_exprs[output].clone();
+        let expr = self.compiled_close_exprs[self.oref2idx[&output]].clone();
         let ctx = self.as_EvaluationContext(parameter, ts);
         let res = expr.execute(&ctx);
         if !res.as_bool() {
@@ -698,13 +712,13 @@ impl Evaluator {
 
         let own_windows: Vec<WindowReference> = self
             .stream_windows
-            .get(&stream.reference)
+            .get(&stream.as_stream_ref())
             .map(|windows| windows.to_vec())
             .unwrap_or_default();
         if stream.is_parameterized() {
             // mark instance for closing
             self.global_store
-                .get_out_instance_collection_mut(output)
+                .get_out_instance_collection_mut(output.parameterized_idx())
                 .mark_for_deletion(parameter);
 
             for win_ref in own_windows {
@@ -768,11 +782,11 @@ impl Evaluator {
                 }
             }
         }
-        self.closed_outputs.insert(output);
+        self.closed_outputs.insert(self.oref2idx[&output]);
 
         let mut schedule = (*self.dyn_schedule).borrow_mut();
         // Remove instance evaluation from schedule if stream is periodic
-        if let Some(tds) = self.time_driven_streams[output] {
+        if let Some(tds) = self.time_driven_streams[self.oref2idx[&output]] {
             schedule.remove_evaluation(output, parameter, tds.period_in_duration());
         }
 
@@ -791,16 +805,14 @@ impl Evaluator {
 
     /// Closes all streams marked for deletion
     fn close_streams(&mut self) {
-        for o in self.closed_outputs.iter() {
-            if self.ir.output(StreamReference::Out(o)).is_parameterized() {
+        for idx in self.closed_outputs.iter() {
+            let o = &self.ir.output(self.idx2oref[&idx].sr());
+            if o.is_parameterized() {
                 let vals = self
                     .global_store
-                    .get_out_instance_collection_mut(o)
+                    .get_out_instance_collection_mut(o.reference.parameterized_idx())
                     .delete_instances();
-                if let Some(wrefs) = self
-                    .stream_instance_aggregations
-                    .get(&StreamReference::Out(o))
-                {
+                if let Some(wrefs) = self.stream_instance_aggregations.get(&o.as_stream_ref()) {
                     wrefs.iter().for_each(|aggr| {
                         let inst = self.global_store.get_instance_aggregation_mut(*aggr);
                         vals.iter().for_each(|v| {
@@ -809,7 +821,9 @@ impl Evaluator {
                     })
                 }
             } else {
-                self.global_store.get_out_instance_mut(o).deactivate();
+                self.global_store
+                    .get_out_instance_mut(o.reference.unparameterized_idx())
+                    .deactivate();
             }
         }
     }
@@ -820,7 +834,7 @@ impl Evaluator {
         ts: Time,
         tracer: &mut impl Tracer,
     ) {
-        if self.spawn_activation_conditions[output].eval(self.fresh_inputs) {
+        if self.spawn_activation_conditions[self.oref2idx[&output]].eval(self.fresh_inputs) {
             tracer.spawn_start(output);
             self.eval_spawn(output, ts);
             tracer.spawn_end(output);
@@ -840,7 +854,7 @@ impl Evaluator {
         {
             let parameter: Vec<Vec<Value>> = self
                 .global_store
-                .get_out_instance_collection(output)
+                .get_out_instance_collection(output.parameterized_idx())
                 .all_parameter()
                 .cloned()
                 .collect();
@@ -849,7 +863,11 @@ impl Evaluator {
                 self.eval_stream_instance(output, instance.as_slice(), ts);
                 tracer.instance_eval_end(output, instance.as_slice());
             }
-        } else if self.global_store.get_out_instance(output).is_active() {
+        } else if self
+            .global_store
+            .get_out_instance(output.unparameterized_idx())
+            .is_active()
+        {
             tracer.instance_eval_start(output, &[]);
             self.eval_stream_instance(output, &[], ts);
             tracer.instance_eval_end(output, &[]);
@@ -869,7 +887,7 @@ impl Evaluator {
         {
             let parameter: Vec<Vec<Value>> = self
                 .global_store
-                .get_out_instance_collection(output)
+                .get_out_instance_collection(output.parameterized_idx())
                 .all_parameter()
                 .cloned()
                 .collect();
@@ -878,7 +896,11 @@ impl Evaluator {
                 self.eval_close(output, instance.as_slice(), ts);
                 tracer.close_end(output, instance.as_slice());
             }
-        } else if self.global_store.get_out_instance(output).is_active() {
+        } else if self
+            .global_store
+            .get_out_instance(output.unparameterized_idx())
+            .is_active()
+        {
             tracer.close_start(output, &[]);
             self.eval_close(output, &[], ts);
             tracer.close_end(output, &[]);
@@ -891,7 +913,7 @@ impl Evaluator {
         ts: Time,
         tracer: &mut impl Tracer,
     ) {
-        if self.stream_activation_conditions[output].eval(self.fresh_inputs) {
+        if self.stream_activation_conditions[self.oref2idx[&output]].eval(self.fresh_inputs) {
             self.eval_stream_instances(output, ts, tracer)
         }
     }
@@ -964,7 +986,7 @@ impl Evaluator {
     fn eval_stream_instance(&mut self, output: OutputReference, parameter: &[Value], ts: Time) {
         let ix = output;
 
-        let expr = self.compiled_stream_exprs[ix].clone();
+        let expr = self.compiled_stream_exprs[self.oref2idx[&ix]].clone();
         let ctx = self.as_EvaluationContext(parameter, ts);
         let res = expr.execute(&ctx);
 
@@ -973,19 +995,20 @@ impl Evaluator {
             return;
         }
 
-        let is_parameterized = self.ir.outputs[ix].is_parameterized();
+        let is_parameterized = self.ir.output(ix.sr()).is_parameterized();
         // Register value in global store.
         let instance = if is_parameterized {
             self.global_store
-                .get_out_instance_collection_mut(output)
+                .get_out_instance_collection_mut(output.parameterized_idx())
                 .instance_mut(parameter)
                 .expect("tried to eval non existing instance")
         } else {
-            self.global_store.get_out_instance_mut(output)
+            self.global_store
+                .get_out_instance_mut(output.unparameterized_idx())
         };
         let old_value = instance.get_value(0);
         instance.push_value(res.clone());
-        self.fresh_outputs.insert(ix);
+        self.fresh_outputs.insert(self.oref2idx[&ix]);
 
         if let Some(trigger) = self.is_trigger(output) {
             self.fresh_triggers.insert(trigger.trigger_reference);
@@ -1006,7 +1029,7 @@ impl Evaluator {
         }
 
         // Check linked windows and inform them.
-        let extended = &self.ir.outputs[ix];
+        let extended = &self.ir.output(ix.sr());
         for (_sr, _origin, win) in extended.aggregated_by.iter().filter(|(_, _, w)| {
             matches!(
                 w,
@@ -1063,7 +1086,7 @@ impl Evaluator {
     }
 
     fn is_trigger(&self, ix: OutputReference) -> Option<&Trigger> {
-        self.triggers[ix].as_ref()
+        self.triggers[self.oref2idx[&ix]].as_ref()
     }
 
     fn peek_value(&self, sr: StreamReference, args: &[Value], offset: i16) -> Option<Value> {
@@ -1076,11 +1099,13 @@ impl Evaluator {
                 if self.ir.stream(sr).is_parameterized() {
                     assert!(!args.is_empty());
                     self.global_store
-                        .get_out_instance_collection(ix)
+                        .get_out_instance_collection(ix.parameterized_idx())
                         .instance(args)
                         .and_then(|i| i.get_value(offset))
                 } else {
-                    self.global_store.get_out_instance(ix).get_value(offset)
+                    self.global_store
+                        .get_out_instance(ix.unparameterized_idx())
+                        .get_value(offset)
                 }
             }
         }
@@ -1099,6 +1124,7 @@ impl Evaluator {
             fresh_outputs: self.fresh_outputs,
             parameter,
             lambda_parameter: None,
+            oref2idx: self.oref2idx,
         }
     }
 }
@@ -1114,12 +1140,12 @@ impl EvaluationContext<'_> {
             StreamReference::Out(ix) => {
                 if parameter.is_empty() {
                     self.global_store
-                        .get_out_instance(ix)
+                        .get_out_instance(ix.unparameterized_idx())
                         .get_value(0)
                         .unwrap_or(Value::None)
                 } else {
                     self.global_store
-                        .get_out_instance_collection(ix)
+                        .get_out_instance_collection(ix.parameterized_idx())
                         .instance(parameter)
                         .and_then(|i| i.get_value(0))
                         .unwrap_or(Value::None)
@@ -1139,12 +1165,16 @@ impl EvaluationContext<'_> {
                 self.global_store.get_in_instance(ix)
             }
             StreamReference::Out(ix) => {
-                debug_assert!(self.fresh_outputs.contains(ix), "ix={}", ix);
+                debug_assert!(
+                    self.fresh_outputs.contains(self.oref2idx[&ix]),
+                    "ix={:?}",
+                    ix
+                );
                 if parameter.is_empty() {
-                    self.global_store.get_out_instance(ix)
+                    self.global_store.get_out_instance(ix.unparameterized_idx())
                 } else {
                     self.global_store
-                        .get_out_instance_collection(ix)
+                        .get_out_instance_collection(ix.parameterized_idx())
                         .instance(parameter)
                         .expect("tried to sync access non existing instance")
                 }
@@ -1166,11 +1196,13 @@ impl EvaluationContext<'_> {
             StreamReference::Out(ix) => {
                 if parameter.is_empty() {
                     (
-                        Some(self.global_store.get_out_instance(ix)),
-                        self.fresh_outputs.contains(ix),
+                        Some(self.global_store.get_out_instance(ix.unparameterized_idx())),
+                        self.fresh_outputs.contains(self.oref2idx[&ix]),
                     )
                 } else {
-                    let collection = self.global_store.get_out_instance_collection(ix);
+                    let collection = self
+                        .global_store
+                        .get_out_instance_collection(ix.parameterized_idx());
                     (
                         collection.instance(parameter),
                         collection.is_fresh(parameter),
@@ -1215,8 +1247,7 @@ impl EvaluationContext<'_> {
     pub(crate) fn lookup_instance_aggr(&self, window_reference: WindowReference) -> Value {
         if let WindowReference::Instance(idx) = window_reference {
             let aggr = &self.global_store.instance_aggregations[idx];
-            let target = &self.global_store.p_outputs
-                [self.global_store.stream_index_map[aggr.target.out_ix()]];
+            let target = &self.global_store.p_outputs[aggr.target.out_ix().parameterized_idx()];
             aggr.get_value_with_ctx(target, self)
         } else {
             unreachable!("Called update_instance_aggregation for non instance");
@@ -1274,6 +1305,7 @@ impl EvaluationContext<'_> {
             fresh_outputs,
             parameter,
             lambda_parameter: _,
+            oref2idx,
         } = self;
         EvaluationContext {
             ts: *ts,
@@ -1282,6 +1314,7 @@ impl EvaluationContext<'_> {
             fresh_outputs,
             parameter,
             lambda_parameter: Some(inst),
+            oref2idx,
         }
     }
 }
@@ -1351,9 +1384,10 @@ mod tests {
     use rtlola_frontend::ParserConfig;
 
     use super::*;
-    use crate::monitor::NoTracer;
     use crate::schedule::dynamic_schedule::*;
-    use crate::storage::Value::*;
+    use rtlola_frontend::mir::Stream;
+    use rtlola_io_plugins::outputs::NoTracer;
+    use rtlola_io_plugins::value::Value::*;
 
     fn setup(spec: &str) -> (RtLolaMir, EvaluatorData, Duration) {
         let cfg = ParserConfig::for_string(spec.to_string());
@@ -1443,12 +1477,12 @@ mod tests {
             if $parameter.is_empty() {
                 $eval
                     .global_store
-                    .get_out_instance($ix.out_ix())
+                    .get_out_instance($ix.out_ix().unparameterized_idx())
                     .is_active()
             } else {
                 $eval
                     .global_store
-                    .get_out_instance_collection($ix.out_ix())
+                    .get_out_instance_collection($ix.out_ix().parameterized_idx())
                     .contains($parameter.as_slice())
             }
         };
@@ -1487,7 +1521,7 @@ mod tests {
 
     #[test]
     fn test_const_output_literals() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             r#"
         input i_0: UInt8
 
@@ -1502,16 +1536,46 @@ mod tests {
         let sr = StreamReference::In(0);
         let v = Unsigned(3);
         accept_input!(eval, start, sr, v);
-        peek_assert_eq!(eval, start, 0, vec![], Bool(true));
-        peek_assert_eq!(eval, start, 1, vec![], Unsigned(3));
-        peek_assert_eq!(eval, start, 2, vec![], Signed(-5));
-        peek_assert_eq!(eval, start, 3, vec![], Value::try_from(-123.456).unwrap());
-        peek_assert_eq!(eval, start, 4, vec![], Str("foobar".into()));
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[0].reference,
+            vec![],
+            Bool(true)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[1].reference,
+            vec![],
+            Unsigned(3)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[2].reference,
+            vec![],
+            Signed(-5)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[3].reference,
+            vec![],
+            Value::try_from(-123.456).unwrap()
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[4].reference,
+            vec![],
+            Str("foobar".into())
+        );
     }
 
     #[test]
     fn test_const_output_arithlog() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             r#"
         input i_0: Int8
 
@@ -1553,38 +1617,230 @@ mod tests {
         let sr = StreamReference::In(0);
         let v = Unsigned(3);
         accept_input!(eval, start, sr, v);
-        peek_assert_eq!(eval, start, 0, vec![], Bool(!false));
-        peek_assert_eq!(eval, start, 1, vec![], Bool(!true));
-        peek_assert_eq!(eval, start, 2, vec![], Unsigned(8 + 3));
-        peek_assert_eq!(eval, start, 3, vec![], Unsigned(8 - 3));
-        peek_assert_eq!(eval, start, 4, vec![], Unsigned(8 * 3));
-        peek_assert_eq!(eval, start, 5, vec![], Unsigned(8 / 3));
-        peek_assert_eq!(eval, start, 6, vec![], Unsigned(8 % 3));
-        peek_assert_eq!(eval, start, 7, vec![], Unsigned(8 * 8 * 8));
-        peek_assert_eq!(eval, start, 8, vec![], Bool(false || false));
-        peek_assert_eq!(eval, start, 9, vec![], Bool(false || true));
-        peek_assert_eq!(eval, start, 10, vec![], Bool(true || false));
-        peek_assert_eq!(eval, start, 11, vec![], Bool(true || true));
-        peek_assert_eq!(eval, start, 12, vec![], Bool(false && false));
-        peek_assert_eq!(eval, start, 13, vec![], Bool(false && true));
-        peek_assert_eq!(eval, start, 14, vec![], Bool(true && false));
-        peek_assert_eq!(eval, start, 15, vec![], Bool(true && true));
-        peek_assert_eq!(eval, start, 16, vec![], Bool(0 < 1));
-        peek_assert_eq!(eval, start, 17, vec![], Bool(0 < 0));
-        peek_assert_eq!(eval, start, 18, vec![], Bool(1 < 0));
-        peek_assert_eq!(eval, start, 19, vec![], Bool(0 <= 1));
-        peek_assert_eq!(eval, start, 20, vec![], Bool(0 <= 0));
-        peek_assert_eq!(eval, start, 21, vec![], Bool(1 <= 0));
-        peek_assert_eq!(eval, start, 22, vec![], Bool(0 >= 1));
-        peek_assert_eq!(eval, start, 23, vec![], Bool(0 >= 0));
-        peek_assert_eq!(eval, start, 24, vec![], Bool(1 >= 0));
-        peek_assert_eq!(eval, start, 25, vec![], Bool(0 > 1));
-        peek_assert_eq!(eval, start, 26, vec![], Bool(0 > 0));
-        peek_assert_eq!(eval, start, 27, vec![], Bool(1 > 0));
-        peek_assert_eq!(eval, start, 28, vec![], Bool(0 == 0));
-        peek_assert_eq!(eval, start, 29, vec![], Bool(0 == 1));
-        peek_assert_eq!(eval, start, 30, vec![], Bool(0 != 0));
-        peek_assert_eq!(eval, start, 31, vec![], Bool(0 != 1));
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[0].reference,
+            vec![],
+            Bool(!false)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[1].reference,
+            vec![],
+            Bool(!true)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[2].reference,
+            vec![],
+            Unsigned(8 + 3)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[3].reference,
+            vec![],
+            Unsigned(8 - 3)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[4].reference,
+            vec![],
+            Unsigned(8 * 3)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[5].reference,
+            vec![],
+            Unsigned(8 / 3)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[6].reference,
+            vec![],
+            Unsigned(8 % 3)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[7].reference,
+            vec![],
+            Unsigned(8 * 8 * 8)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[8].reference,
+            vec![],
+            Bool(false || false)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[9].reference,
+            vec![],
+            Bool(false || true)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[10].reference,
+            vec![],
+            Bool(true || false)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[11].reference,
+            vec![],
+            Bool(true || true)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[12].reference,
+            vec![],
+            Bool(false && false)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[13].reference,
+            vec![],
+            Bool(false && true)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[14].reference,
+            vec![],
+            Bool(true && false)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[15].reference,
+            vec![],
+            Bool(true && true)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[16].reference,
+            vec![],
+            Bool(0 < 1)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[17].reference,
+            vec![],
+            Bool(0 < 0)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[18].reference,
+            vec![],
+            Bool(1 < 0)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[19].reference,
+            vec![],
+            Bool(0 <= 1)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[20].reference,
+            vec![],
+            Bool(0 <= 0)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[21].reference,
+            vec![],
+            Bool(1 <= 0)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[22].reference,
+            vec![],
+            Bool(0 >= 1)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[23].reference,
+            vec![],
+            Bool(0 >= 0)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[24].reference,
+            vec![],
+            Bool(1 >= 0)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[25].reference,
+            vec![],
+            Bool(0 > 1)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[26].reference,
+            vec![],
+            Bool(0 > 0)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[27].reference,
+            vec![],
+            Bool(1 > 0)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[28].reference,
+            vec![],
+            Bool(0 == 0)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[29].reference,
+            vec![],
+            Bool(0 == 1)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[30].reference,
+            vec![],
+            Bool(0 != 0)
+        );
+        peek_assert_eq!(
+            eval,
+            start,
+            mir.unparameterized_outputs[31].reference,
+            vec![],
+            Bool(0 != 1)
+        );
     }
 
     #[test]
@@ -1599,31 +1855,41 @@ mod tests {
 
     #[test]
     fn test_sync_lookup() {
-        let (_, eval, start) = setup("input a: UInt8 output b: UInt8 := a output c: UInt8 := b");
+        let (mir, eval, start) = setup("input a: UInt8 output b: UInt8 := a output c: UInt8 := b");
         let mut eval = eval.into_evaluator();
-        let out_ref_0 = StreamReference::Out(0);
-        let out_ref_1 = StreamReference::Out(1);
+        let out_ref_0 = mir.unparameterized_outputs[0].as_stream_ref();
+        let out_ref_1 = mir.unparameterized_outputs[1].as_stream_ref();
         let in_ref = StreamReference::In(0);
         let v = Unsigned(9);
         accept_input!(eval, start, in_ref, v);
-        eval_stream!(eval, start, 0, vec![]);
-        eval_stream!(eval, start, 1, vec![]);
+        eval_stream!(eval, start, out_ref_0.out_ix(), vec![]);
+        eval_stream!(eval, start, out_ref_1.out_ix(), vec![]);
         assert_eq!(eval.peek_value(out_ref_0, &Vec::new(), 0).unwrap(), v);
         assert_eq!(eval.peek_value(out_ref_1, &Vec::new(), 0).unwrap(), v)
     }
 
     #[test]
     fn test_oob_lookup() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: UInt8\noutput b := a.offset(by: -1).defaults(to: 3)\noutput x: UInt8 @5Hz := b.hold().defaults(to: 3)",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(1);
+        let out_ref = mir.unparameterized_outputs[1].as_stream_ref();
         let in_ref = StreamReference::In(0);
         let v1 = Unsigned(1);
         accept_input!(eval, start, in_ref, v1);
-        eval_stream!(eval, start, 0, vec![]);
-        eval_stream!(eval, start, 1, vec![]);
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[0].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[1].reference,
+            vec![]
+        );
         assert_eq!(
             eval.peek_value(out_ref, &Vec::new(), 0).unwrap(),
             Unsigned(3)
@@ -1632,7 +1898,7 @@ mod tests {
 
     #[test]
     fn test_output_lookup() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: UInt8\n\
                     output mirror: UInt8 := a\n\
                     output mirror_offset := mirror.offset(by: -1).defaults(to: 5)\n\
@@ -1640,25 +1906,58 @@ mod tests {
                     output d: UInt8 @5Hz := mirror_offset.hold().defaults(to: 3)",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(2);
+        let out_ref = mir.unparameterized_outputs[2].as_stream_ref();
         let in_ref = StreamReference::In(0);
         let v1 = Unsigned(1);
         let v2 = Unsigned(2);
         accept_input!(eval, start, in_ref, v1);
-        eval_stream!(eval, start, 0, vec![]);
-        eval_stream!(eval, start, 1, vec![]);
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[0].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[1].reference,
+            vec![]
+        );
         accept_input!(eval, start, in_ref, v2);
-        eval_stream!(eval, start, 0, vec![]);
-        eval_stream!(eval, start, 1, vec![]);
-        eval_stream!(eval, start, 2, vec![]);
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[0].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[1].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[2].reference,
+            vec![]
+        );
         assert_eq!(
-            eval.peek_value(StreamReference::Out(0), &Vec::new(), 0)
-                .unwrap(),
+            eval.peek_value(
+                mir.unparameterized_outputs[0].as_stream_ref(),
+                &Vec::new(),
+                0
+            )
+            .unwrap(),
             v2
         );
         assert_eq!(
-            eval.peek_value(StreamReference::Out(1), &Vec::new(), 0)
-                .unwrap(),
+            eval.peek_value(
+                mir.unparameterized_outputs[1].as_stream_ref(),
+                &Vec::new(),
+                0
+            )
+            .unwrap(),
             v1
         );
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), v2);
@@ -1666,7 +1965,7 @@ mod tests {
 
     #[test]
     fn test_get_fresh_lookup() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: UInt8\n\
                     input b: UInt8\n\
                     output mirror: UInt8 := a\n\
@@ -1680,24 +1979,49 @@ mod tests {
         );
         let mut eval = eval.into_evaluator();
         let a = StreamReference::In(0);
-        let mirror_p = StreamReference::Out(1);
-        let g1 = StreamReference::Out(2);
-        let g2 = StreamReference::Out(3);
-        let f1 = StreamReference::Out(4);
-        let f2 = StreamReference::Out(5);
+        let mirror_p = mir.parameterized_outputs[0].as_stream_ref();
+        let g1 = mir.unparameterized_outputs[1].as_stream_ref();
+        let g2 = mir.unparameterized_outputs[2].as_stream_ref();
+        let f1 = mir.unparameterized_outputs[3].as_stream_ref();
+        let f2 = mir.unparameterized_outputs[4].as_stream_ref();
 
         let v1 = Unsigned(1);
         let t = Bool(true);
 
         accept_input!(eval, start, a, v1);
-        eval_stream!(eval, start, 0, vec![]);
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[0].reference,
+            vec![]
+        );
         spawn_stream!(eval, start, mirror_p);
         eval_stream_instances!(eval, start, mirror_p);
 
-        eval_stream!(eval, start, 2, vec![]);
-        eval_stream!(eval, start, 3, vec![]);
-        eval_stream!(eval, start, 4, vec![]);
-        eval_stream!(eval, start, 5, vec![]);
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[1].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[2].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[3].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[4].reference,
+            vec![]
+        );
 
         assert_eq!(eval.peek_value(g1, &Vec::new(), 0).unwrap(), v1);
         assert_eq!(eval.peek_value(g2, &Vec::new(), 0).unwrap(), v1);
@@ -1708,7 +2032,7 @@ mod tests {
 
     #[test]
     fn test_get_fresh_lookup_fail() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: UInt8\n\
                     input b: UInt8\n\
                     output mirror: UInt8 := a\n\
@@ -1722,10 +2046,10 @@ mod tests {
         );
         let mut eval = eval.into_evaluator();
         let b = StreamReference::In(1);
-        let g1 = StreamReference::Out(2);
-        let g2 = StreamReference::Out(3);
-        let f1 = StreamReference::Out(4);
-        let f2 = StreamReference::Out(5);
+        let g1 = mir.unparameterized_outputs[1].as_stream_ref();
+        let g2 = mir.unparameterized_outputs[2].as_stream_ref();
+        let f1 = mir.unparameterized_outputs[3].as_stream_ref();
+        let f2 = mir.unparameterized_outputs[4].as_stream_ref();
 
         let v2 = Unsigned(2);
         let d = Unsigned(8);
@@ -1733,10 +2057,30 @@ mod tests {
 
         accept_input!(eval, start, b, v2);
 
-        eval_stream!(eval, start, 2, vec![]);
-        eval_stream!(eval, start, 3, vec![]);
-        eval_stream!(eval, start, 4, vec![]);
-        eval_stream!(eval, start, 5, vec![]);
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[1].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[2].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[3].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[4].reference,
+            vec![]
+        );
 
         assert_eq!(eval.peek_value(g1, &Vec::new(), 0).unwrap(), d);
         assert_eq!(eval.peek_value(g2, &Vec::new(), 0).unwrap(), d);
@@ -1747,38 +2091,48 @@ mod tests {
 
     #[test]
     fn test_conversion_if() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: UInt8\noutput b: UInt16 := widen<UInt16>(if true then a else a[-1].defaults(to: 0))",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
         let v1 = Unsigned(1);
         accept_input!(eval, start, in_ref, v1);
-        eval_stream!(eval, start, 0, vec![]);
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[0].reference,
+            vec![]
+        );
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), v1);
     }
 
     #[test]
     #[ignore] // See issue #32 in LolaParser.
     fn test_conversion_lookup() {
-        let (_, eval, start) = setup("input a: UInt8\noutput b: UInt32 := a + 100000");
+        let (mir, eval, start) = setup("input a: UInt8\noutput b: UInt32 := a + 100000");
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
         let expected = Unsigned(7 + 100000);
         let v1 = Unsigned(7);
         accept_input!(eval, start, in_ref, v1);
-        eval_stream!(eval, start, 0, vec![]);
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[0].reference,
+            vec![]
+        );
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
     }
 
     #[test]
     fn test_bin_op() {
-        let (_, eval, start) =
+        let (mir, eval, start) =
             setup("input a: UInt16\n input b: UInt16\noutput c: UInt16 := a + b");
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let a = StreamReference::In(0);
         let b = StreamReference::In(1);
         let v1 = Unsigned(1);
@@ -1786,16 +2140,21 @@ mod tests {
         let expected = Unsigned(1 + 2);
         accept_input!(eval, start, a, v1);
         accept_input!(eval, start, b, v2);
-        eval_stream!(eval, start, 0, vec![]);
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[0].reference,
+            vec![]
+        );
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
     }
 
     #[test]
     fn test_bin_op_float() {
-        let (_, eval, start) =
+        let (mir, eval, start) =
             setup("input a: Float64\n input b: Float64\noutput c: Float64 := a + b");
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let a = StreamReference::In(0);
         let b = StreamReference::In(1);
         let v1 = Float(NotNan::new(3.5f64).unwrap());
@@ -1803,19 +2162,24 @@ mod tests {
         let expected = Float(NotNan::new(3.5f64 + 39.347568f64).unwrap());
         accept_input!(eval, start, a, v1);
         accept_input!(eval, start, b, v2);
-        eval_stream!(eval, start, 0, vec![]);
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[0].reference,
+            vec![]
+        );
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
     }
 
     #[test]
     fn test_bin_tuple() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: Int32\n input b: Bool\noutput c := (a, b) output d := c.0 output e := c.1",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
-        let out_ref0 = StreamReference::Out(1);
-        let out_ref1 = StreamReference::Out(2);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
+        let out_ref0 = mir.unparameterized_outputs[1].as_stream_ref();
+        let out_ref1 = mir.unparameterized_outputs[2].as_stream_ref();
         let a = StreamReference::In(0);
         let b = StreamReference::In(1);
         let v1 = Signed(1);
@@ -1823,9 +2187,24 @@ mod tests {
         let expected = Tuple(Box::new([v1.clone(), v2.clone()]));
         accept_input!(eval, start, a, v1);
         accept_input!(eval, start, b, v2);
-        eval_stream!(eval, start, 0, vec![]);
-        eval_stream!(eval, start, 1, vec![]);
-        eval_stream!(eval, start, 2, vec![]);
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[0].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[1].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[2].reference,
+            vec![]
+        );
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
         assert_eq!(eval.peek_value(out_ref0, &Vec::new(), 0).unwrap(), v1);
         assert_eq!(eval.peek_value(out_ref1, &Vec::new(), 0).unwrap(), v2);
@@ -1833,11 +2212,11 @@ mod tests {
 
     #[test]
     fn test_regular_lookup() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: UInt8 output b := a.offset(by: -1).defaults(to: 5) output x: UInt8 @5Hz := b.hold().defaults(to: 3)",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(1);
+        let out_ref = mir.unparameterized_outputs[1].as_stream_ref();
         let in_ref = StreamReference::In(0);
         let v1 = Unsigned(1);
         let v2 = Unsigned(2);
@@ -1845,25 +2224,50 @@ mod tests {
         accept_input!(eval, start, in_ref, v1);
         accept_input!(eval, start, in_ref, v2);
         accept_input!(eval, start, in_ref, v3);
-        eval_stream!(eval, start, 0, vec![]);
-        eval_stream!(eval, start, 1, vec![]);
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[0].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[1].reference,
+            vec![]
+        );
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), v2)
     }
 
     #[ignore] // triggers no longer store values
     #[test]
     fn test_trigger() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: UInt8 output b := a.offset(by: -1) output x: UInt8 @5Hz := b.hold().defaults(to: 3)\n trigger x > 4",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(1);
-        let trig_ref = StreamReference::Out(2);
+        let out_ref = mir.unparameterized_outputs[1].as_stream_ref();
+        let trig_ref = mir.unparameterized_outputs[2].as_stream_ref();
         let in_ref = StreamReference::In(0);
         let v1 = Unsigned(8);
-        eval_stream!(eval, start, 0, vec![]);
-        eval_stream!(eval, start, 1, vec![]);
-        eval_stream!(eval, start, 2, vec![]);
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[0].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[1].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[2].reference,
+            vec![]
+        );
         assert_eq!(
             eval.peek_value(out_ref, &Vec::new(), 0).unwrap(),
             Unsigned(3)
@@ -1873,9 +2277,24 @@ mod tests {
             Bool(false)
         );
         accept_input!(eval, start, in_ref, v1);
-        eval_stream!(eval, start, 0, vec![]);
-        eval_stream!(eval, start, 1, vec![]);
-        eval_stream!(eval, start, 2, vec![]);
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[0].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[1].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[2].reference,
+            vec![]
+        );
         assert_eq!(
             eval.peek_value(out_ref, &Vec::new(), 0).unwrap(),
             Unsigned(3)
@@ -1885,9 +2304,24 @@ mod tests {
             Bool(false)
         );
         accept_input!(eval, start, in_ref, Unsigned(17));
-        eval_stream!(eval, start, 0, vec![]);
-        eval_stream!(eval, start, 1, vec![]);
-        eval_stream!(eval, start, 2, vec![]);
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[0].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[1].reference,
+            vec![]
+        );
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[2].reference,
+            vec![]
+        );
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), v1);
         assert_eq!(
             eval.peek_value(trig_ref, &Vec::new(), 0).unwrap(),
@@ -1897,12 +2331,12 @@ mod tests {
 
     #[test]
     fn test_sum_window() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: Int16\noutput b: Int16 @0.25Hz := a.aggregate(over: 40s, using: sum)",
         );
         let mut eval = eval.into_evaluator();
         time += Duration::from_secs(45);
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
         let n = 25;
         for v in 1..=n {
@@ -1911,19 +2345,19 @@ mod tests {
         }
         time += Duration::from_secs(1);
         // 71 secs have passed. All values should be within the window.
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Signed((n * n + n) / 2);
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
     }
 
     #[test]
     fn test_count_window() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: UInt16\noutput b: UInt16 @0.25Hz := a.aggregate(over: 40s, using: count)",
         );
         let mut eval = eval.into_evaluator();
         time += Duration::from_secs(45);
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
         let n = 25;
         for v in 1..=n {
@@ -1932,23 +2366,23 @@ mod tests {
         }
         time += Duration::from_secs(1);
         // 71 secs have passed. All values should be within the window.
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Unsigned(n);
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
     }
 
     #[test]
     fn test_average_window() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: Float32\noutput b @0.25Hz := a.aggregate(over: 40s, using: average).defaults(to: -3.0)",
         );
         let mut eval = eval.into_evaluator();
         time += Duration::from_secs(45);
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
 
         // No time has passed. No values should be within the window. We should see the default value.
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Value::try_from(-3.0).unwrap();
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
 
@@ -1960,7 +2394,7 @@ mod tests {
         time += Duration::from_secs(1);
 
         // 71 secs have passed. All values should be within the window.
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let n = n as f64;
         let expected = Value::try_from(((n * n + n) / 2.0) / 25.0).unwrap();
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
@@ -1968,21 +2402,21 @@ mod tests {
 
     #[test]
     fn test_window_correct_bucketing() {
-        let (_, eval, mut time) =
+        let (mir, eval, mut time) =
             setup_time("input a: Float32\noutput b @2Hz := a.aggregate(over: 3s, using: sum)");
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
 
         accept_input_timed!(eval, in_ref, Value::try_from(0 as f64).unwrap(), time);
 
         time += Duration::from_millis(500);
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Value::try_from(0.0).unwrap();
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
 
         time += Duration::from_millis(500);
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Value::try_from(0.0).unwrap();
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
 
@@ -1992,24 +2426,24 @@ mod tests {
         accept_input_timed!(eval, in_ref, Value::try_from(1 as f64).unwrap(), time);
 
         time += Duration::from_millis(400);
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Value::try_from(1.0).unwrap();
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
 
         time += Duration::from_millis(500);
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Value::try_from(1.0).unwrap();
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
 
         //2s
 
         time += Duration::from_millis(500);
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Value::try_from(1.0).unwrap();
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
 
         time += Duration::from_millis(500);
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Value::try_from(1.0).unwrap();
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
 
@@ -2019,24 +2453,24 @@ mod tests {
         accept_input_timed!(eval, in_ref, Value::try_from(2 as f64).unwrap(), time);
 
         time += Duration::from_millis(460);
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Value::try_from(3.0).unwrap();
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
 
         time += Duration::from_millis(500);
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Value::try_from(3.0).unwrap();
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
 
         //4s
 
         time += Duration::from_millis(500);
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Value::try_from(2.0).unwrap();
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
 
         time += Duration::from_millis(500);
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Value::try_from(2.0).unwrap();
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
 
@@ -2046,24 +2480,24 @@ mod tests {
         accept_input_timed!(eval, in_ref, Value::try_from(3 as f64).unwrap(), time);
 
         time += Duration::from_millis(390);
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Value::try_from(5.0).unwrap();
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
 
         time += Duration::from_millis(500);
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Value::try_from(5.0).unwrap();
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
     }
 
     #[test]
     fn test_integral_window() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: Float64\noutput b: Float64 @0.25Hz := a.aggregate(over_exactly: 40s, using: integral).defaults(to: -3.0)",
         );
         let mut eval = eval.into_evaluator();
         time += Duration::from_secs(45);
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
 
         fn mv(f: f64) -> Value {
@@ -2085,7 +2519,7 @@ mod tests {
         // Value so far: 93.5 + (0+(-40)) / 2 * 10 = 93.5 - 200 = -106.5
         // Time passed: 2 + 5 + 1 + 10 = 18.
 
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
 
         let expected = Float(NotNan::new(-106.5).unwrap());
         assert_eq!(
@@ -2100,17 +2534,17 @@ mod tests {
             Float(NotNan::new(f).unwrap())
         }
 
-        let (_, eval, mut time) =
+        let (mir, eval, mut time) =
             setup_time("input a : Int64\noutput b@1Hz := a.aggregate(over: 5s, using: integral)");
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
 
         accept_input_timed!(eval, in_ref, mv(0f64), time);
 
         time += Duration::from_secs(1);
         accept_input_timed!(eval, in_ref, mv(8f64), time);
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Float(NotNan::new(4.0).unwrap());
         assert_eq!(
             eval.peek_value(out_ref, vec![].as_slice(), 0).unwrap(),
@@ -2120,24 +2554,29 @@ mod tests {
 
     #[test]
     fn test_window_type_count() {
-        let (_, eval, start) =
+        let (mir, eval, start) =
             setup("input a: Int32\noutput b @ 10Hz := a.aggregate(over: 0.1s, using: count)");
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let _a = StreamReference::In(0);
         let expected = Unsigned(0);
-        eval_stream!(eval, start, 0, vec![]);
+        eval_stream!(
+            eval,
+            start,
+            mir.unparameterized_outputs[0].reference,
+            vec![]
+        );
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
     }
 
     #[test]
     fn test_sum_window_discrete() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: Int16\noutput b: Int16 := a.aggregate(over_discrete: 6, using: sum)",
         );
         let mut eval = eval.into_evaluator();
         time += Duration::from_secs(45);
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
         let n = 25;
         for v in 1..=n {
@@ -2146,7 +2585,7 @@ mod tests {
         }
         time += Duration::from_secs(1);
         // 71 secs have passed. All values should be within the window.
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Signed(135);
         //assert_eq!(eval.peek_value(in_ref, &Vec::new(), -1).unwrap(), Signed(24));
         assert_eq!(eval.peek_value(in_ref, &Vec::new(), 0).unwrap(), Signed(25));
@@ -2156,12 +2595,12 @@ mod tests {
     // New windows tests
     #[test]
     fn test_last_window_float() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: Float32\noutput b: Float32 @1Hz:= a.aggregate(over: 5s, using: last).defaults(to:0.0)",
         );
         let mut eval = eval.into_evaluator();
         time += Duration::from_secs(45);
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
         let n = 25;
         for v in 1..=n {
@@ -2170,7 +2609,7 @@ mod tests {
         }
         time += Duration::from_secs(1);
         // 71 secs have passed. All values should be within the window.
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Float(NotNan::new(25.0).unwrap());
         assert_eq!(
             eval.peek_value(in_ref, &Vec::new(), 0).unwrap(),
@@ -2181,12 +2620,12 @@ mod tests {
 
     #[test]
     fn test_last_window_signed() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: Int32\noutput b: Int32 @1Hz:= a.aggregate(over: 20s, using: last).defaults(to:0)",
         );
         let mut eval = eval.into_evaluator();
         time += Duration::from_secs(45);
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
         let n = 25;
         for v in 1..=n {
@@ -2195,7 +2634,7 @@ mod tests {
         }
         time += Duration::from_secs(1);
         // 71 secs have passed. All values should be within the window.
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Signed(25);
         assert_eq!(eval.peek_value(in_ref, &Vec::new(), 0).unwrap(), Signed(25));
         assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
@@ -2203,12 +2642,12 @@ mod tests {
 
     #[test]
     fn test_last_window_unsigned() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: UInt32\noutput b: UInt32 @1Hz:= a.aggregate(over: 20s, using: last).defaults(to:0)",
         );
         let mut eval = eval.into_evaluator();
         time += Duration::from_secs(45);
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
         let n = 25;
         for v in 1..=n {
@@ -2217,7 +2656,7 @@ mod tests {
         }
         time += Duration::from_secs(1);
         // 71 secs have passed. All values should be within the window.
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Unsigned(25);
         assert_eq!(
             eval.peek_value(in_ref, &Vec::new(), 0).unwrap(),
@@ -2236,13 +2675,13 @@ mod tests {
             ("pctl90", Value::try_from(19.5)),
             ("med", Value::try_from(15.5)),
         ] {
-            let (_, eval, mut time) = setup_time(&format!(
+            let (mir, eval, mut time) = setup_time(&format!(
                 "input a: Float32\noutput b: Float32 @1Hz:= a.aggregate(over: 10s, using: {}).defaults(to:0.0)",
                 pctl
             ));
             let mut eval = eval.into_evaluator();
             time += Duration::from_secs(45);
-            let out_ref = StreamReference::Out(0);
+            let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
             let in_ref = StreamReference::In(0);
             let n = 20;
             for v in 1..=n {
@@ -2250,7 +2689,7 @@ mod tests {
                 accept_input_timed!(eval, in_ref, Float(NotNan::new(v as f64).unwrap()), time);
             }
             // 66 secs have passed. All values should be within the window.
-            eval_stream_timed!(eval, 0, vec![], time);
+            eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
             assert_eq!(
                 eval.peek_value(in_ref, &Vec::new(), 0).unwrap(),
                 Float(NotNan::new(20.0).unwrap())
@@ -2272,13 +2711,13 @@ mod tests {
             ("pctl90", Value::try_from(19.5)),
             ("med", Value::try_from(15.5)),
         ] {
-            let (_, eval, mut time) = setup_time(&format!(
+            let (mir, eval, mut time) = setup_time(&format!(
                 "input a: Float32\noutput b: Float32 @1Hz:= a.aggregate(over: 10s, using: {}).defaults(to:0.0)",
                 pctl
             ));
             let mut eval = eval.into_evaluator();
             time += Duration::from_secs(45);
-            let out_ref = StreamReference::Out(0);
+            let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
             let in_ref = StreamReference::In(0);
             let n = 20;
             let input_val = [
@@ -2294,7 +2733,7 @@ mod tests {
                 );
             }
             // 66 secs have passed. All values should be within the window.
-            eval_stream_timed!(eval, 0, vec![], time);
+            eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
             assert_eq!(
                 eval.peek_value(in_ref, &Vec::new(), 0).unwrap(),
                 Float(NotNan::new(15.0).unwrap())
@@ -2316,13 +2755,13 @@ mod tests {
             ("pctl90", Signed(19)),
             ("med", Signed(15)),
         ] {
-            let (_, eval, mut time) = setup_time(&format!(
+            let (mir, eval, mut time) = setup_time(&format!(
                 "input a: Int32\noutput b: Int32 @1Hz:= a.aggregate(over: 10s, using: {}).defaults(to:0)",
                 pctl
             ));
             let mut eval = eval.into_evaluator();
             time += Duration::from_secs(45);
-            let out_ref = StreamReference::Out(0);
+            let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
             let in_ref = StreamReference::In(0);
             let n = 20;
             for v in 1..=n {
@@ -2330,7 +2769,7 @@ mod tests {
                 accept_input_timed!(eval, in_ref, Signed(v), time);
             }
             // 66 secs have passed. All values should be within the window.
-            eval_stream_timed!(eval, 0, vec![], time);
+            eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
             assert_eq!(
                 eval.peek_value(out_ref, &Vec::new(), 0).unwrap(),
                 exp.clone()
@@ -2348,13 +2787,13 @@ mod tests {
             ("pctl90", Unsigned(19)),
             ("med", Unsigned(15)),
         ] {
-            let (_, eval, mut time) = setup_time(&format!(
+            let (mir, eval, mut time) = setup_time(&format!(
                 "input a: UInt32\noutput b: UInt32 @1Hz:= a.aggregate(over: 10s, using: {}).defaults(to:0)",
                 pctl
             ));
             let mut eval = eval.into_evaluator();
             time += Duration::from_secs(45);
-            let out_ref = StreamReference::Out(0);
+            let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
             let in_ref = StreamReference::In(0);
             let n = 20;
             for v in 1..=n {
@@ -2362,7 +2801,7 @@ mod tests {
                 accept_input_timed!(eval, in_ref, Unsigned(v), time);
             }
             // 66 secs have passed. All values should be within the window.
-            eval_stream_timed!(eval, 0, vec![], time);
+            eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
             assert_eq!(
                 eval.peek_value(out_ref, &Vec::new(), 0).unwrap(),
                 exp.clone()
@@ -2380,13 +2819,13 @@ mod tests {
             ("pctl90", Value::try_from(19.5)),
             ("med", Value::try_from(15.5)),
         ] {
-            let (_, eval, mut time) = setup_time(&format!(
+            let (mir, eval, mut time) = setup_time(&format!(
                 "input a: Float32\noutput b: Float32 := a.aggregate(over_discrete: 10, using: {}).defaults(to:0.0)",
                 pctl
             ));
             let mut eval = eval.into_evaluator();
             time += Duration::from_secs(45);
-            let out_ref = StreamReference::Out(0);
+            let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
             let in_ref = StreamReference::In(0);
             let n = 20;
             let input_val = [
@@ -2402,7 +2841,7 @@ mod tests {
                 );
             }
             // 66 secs have passed. All values should be within the window.
-            eval_stream_timed!(eval, 0, vec![], time);
+            eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
             assert_eq!(
                 eval.peek_value(in_ref, &Vec::new(), 0).unwrap(),
                 Float(NotNan::new(15.0).unwrap())
@@ -2416,12 +2855,12 @@ mod tests {
 
     #[test]
     fn test_var_equal_input() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: Float32\noutput b: Float32 @1Hz:= a.aggregate(over: 5s, using: var).defaults(to:0.0)",
         );
         let mut eval = eval.into_evaluator();
         time += Duration::from_secs(45);
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
         let n = 25;
         for _ in 1..=n {
@@ -2430,7 +2869,7 @@ mod tests {
         }
         time += Duration::from_secs(1);
         // 71 secs have passed. All values should be within the window.
-        eval_stream_timed!(eval, 0, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         let expected = Float(NotNan::new(0.0).unwrap());
         assert_eq!(
             eval.peek_value(in_ref, &Vec::new(), 0).unwrap(),
@@ -2453,13 +2892,13 @@ mod tests {
             ("10", Value::try_from(8.25)),
             ("11", Value::try_from(10.0)),
         ] {
-            let (_, eval, mut time) = setup_time(&format!(
+            let (mir, eval, mut time) = setup_time(&format!(
                 "input a: Float32\noutput b: Float32 @1Hz:= a.aggregate(over: {}s, using: var).defaults(to:0.0)",
                 duration
             ));
             let mut eval = eval.into_evaluator();
             time += Duration::from_secs(45);
-            let out_ref = StreamReference::Out(0);
+            let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
             let in_ref = StreamReference::In(0);
             let n = 20;
             for v in 1..=n {
@@ -2467,7 +2906,7 @@ mod tests {
                 accept_input_timed!(eval, in_ref, Float(NotNan::new(v as f64).unwrap()), time);
             }
             // 66 secs have passed. All values should be within the window.
-            eval_stream_timed!(eval, 0, vec![], time);
+            eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
             assert_eq!(
                 eval.peek_value(in_ref, &Vec::new(), 0).unwrap(),
                 Float(NotNan::new(20.0).unwrap())
@@ -2493,13 +2932,13 @@ mod tests {
             ("10", Value::try_from(8.25f64.sqrt())),
             ("11", Value::try_from(10.0f64.sqrt())),
         ] {
-            let (_, eval, mut time) = setup_time(&format!(
+            let (mir, eval, mut time) = setup_time(&format!(
                 "input a: Float32\noutput b: Float32 @1Hz:= a.aggregate(over: {}s, using: sd).defaults(to:0.0)",
                 duration
             ));
             let mut eval = eval.into_evaluator();
             time += Duration::from_secs(45);
-            let out_ref = StreamReference::Out(0);
+            let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
             let in_ref = StreamReference::In(0);
             let n = 20;
             for v in 1..=n {
@@ -2507,7 +2946,7 @@ mod tests {
                 accept_input_timed!(eval, in_ref, Float(NotNan::new(v as f64).unwrap()), time);
             }
             // 66 secs have passed. All values should be within the window.
-            eval_stream_timed!(eval, 0, vec![], time);
+            eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
             assert_float_eq!(
                 eval.peek_value(in_ref, &Vec::new(), 0).unwrap(),
                 Float(NotNan::new(20.0).unwrap())
@@ -2521,12 +2960,12 @@ mod tests {
 
     #[test]
     fn test_cov() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input in: Float32\n input in2: Float32\noutput t@in&in2:= (in,in2)\n output out: Float32 @1Hz := t.aggregate(over: 6s, using: cov).defaults(to: 1337.0)",
         );
         let mut eval = eval.into_evaluator();
         time += Duration::from_secs(45);
-        let out_ref = StreamReference::Out(1);
+        let out_ref = mir.unparameterized_outputs[1].as_stream_ref();
         let in_ref = StreamReference::In(0);
         let in_ref_2 = StreamReference::In(1);
         let n = 20;
@@ -2534,10 +2973,10 @@ mod tests {
             time += Duration::from_secs(1);
             accept_input_timed!(eval, in_ref, Value::try_from(v as f64).unwrap(), time);
             accept_input_timed!(eval, in_ref_2, Value::try_from(v as f64).unwrap(), time);
-            eval_stream_timed!(eval, 0, vec![], time);
+            eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
         }
         // 66 secs have passed. All values should be within the window.
-        eval_stream_timed!(eval, 1, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[1].reference, vec![], time);
         let expected = Float(NotNan::new(17.5 / 6.0).unwrap());
         assert_float_eq!(
             eval.peek_value(in_ref, &Vec::new(), 0).unwrap(),
@@ -2552,24 +2991,24 @@ mod tests {
 
     #[test]
     fn test_cov_2() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input in: Float32\n input in2: Float32\noutput t@in&in2:= (in,in2)\n output out: Float32 @1Hz := t.aggregate(over: 5s, using: cov).defaults(to: 1337.0)",
         );
         let mut eval = eval.into_evaluator();
         time += Duration::from_secs(45);
-        let out_ref = StreamReference::Out(1);
+        let out_ref = mir.unparameterized_outputs[1].as_stream_ref();
         let in_ref = StreamReference::In(0);
         let in_ref_2 = StreamReference::In(1);
         let n = 20;
         for v in 1..=n {
             accept_input_timed!(eval, in_ref, Value::try_from(v as f64).unwrap(), time);
             accept_input_timed!(eval, in_ref_2, Value::try_from(16.0).unwrap(), time);
-            eval_stream_timed!(eval, 0, vec![], time);
+            eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
             time += Duration::from_secs(1);
         }
         time += Duration::from_secs(1);
         // 66 secs have passed. All values should be within the window.
-        eval_stream_timed!(eval, 1, vec![], time);
+        eval_stream_timed!(eval, mir.unparameterized_outputs[1].reference, vec![], time);
         let expected = Float(NotNan::new(0.0).unwrap());
         assert_eq!(
             eval.peek_value(in_ref, &Vec::new(), 0).unwrap(),
@@ -2596,13 +3035,13 @@ mod tests {
             ("10", Value::try_from(8.25)),
             ("11", Value::try_from(10.0)),
         ] {
-            let (_, eval, mut time) = setup_time(&format!(
+            let (mir, eval, mut time) = setup_time(&format!(
                 "input a: Float32\noutput b: Float32 := a.aggregate(over_discrete: {}, using: var).defaults(to:0.0)",
                 duration
             ));
             let mut eval = eval.into_evaluator();
             time += Duration::from_secs(45);
-            let out_ref = StreamReference::Out(0);
+            let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
             let in_ref = StreamReference::In(0);
             let n = 20;
             for v in 1..=n {
@@ -2611,7 +3050,7 @@ mod tests {
             }
             time += Duration::from_secs(1);
             // 66 secs have passed. All values should be within the window.
-            eval_stream_timed!(eval, 0, vec![], time);
+            eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
             assert_eq!(
                 eval.peek_value(in_ref, &Vec::new(), 0).unwrap(),
                 Float(NotNan::new(20.0).unwrap())
@@ -2637,13 +3076,13 @@ mod tests {
             ("10", Value::try_from(8.25f64.sqrt())),
             ("11", Value::try_from(10.0f64.sqrt())),
         ] {
-            let (_, eval, mut time) = setup_time(&format!(
+            let (mir, eval, mut time) = setup_time(&format!(
                 "input a: Float32\noutput b: Float32 := a.aggregate(over_discrete: {}, using: sd).defaults(to:0.0)",
                 duration
             ));
             let mut eval = eval.into_evaluator();
             time += Duration::from_secs(45);
-            let out_ref = StreamReference::Out(0);
+            let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
             let in_ref = StreamReference::In(0);
             let n = 20;
             for v in 1..=n {
@@ -2652,7 +3091,7 @@ mod tests {
             }
             time += Duration::from_secs(1);
             // 66 secs have passed. All values should be within the window.
-            eval_stream_timed!(eval, 0, vec![], time);
+            eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
             assert_eq!(
                 eval.peek_value(in_ref, &Vec::new(), 0).unwrap(),
                 Float(NotNan::new(20.0).unwrap())
@@ -2683,10 +3122,10 @@ mod tests {
             if *default {
                 spec += ".defaults(to:1337.0)"
             }
-            let (_, eval, mut time) = setup_time(&spec);
+            let (mir, eval, mut time) = setup_time(&spec);
             let mut eval = eval.into_evaluator();
             time += Duration::from_secs(45);
-            let out_ref = StreamReference::Out(0);
+            let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
             let in_ref = StreamReference::In(0);
             let n = 25;
             for v in 1..=n {
@@ -2695,7 +3134,7 @@ mod tests {
             }
             time += Duration::from_secs(1);
             // 71 secs have passed. All values should be within the window.
-            eval_stream_timed!(eval, 0, vec![], time);
+            eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
             let expected = exp.as_ref().unwrap().clone();
             assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
         }
@@ -2721,10 +3160,10 @@ mod tests {
             if *default {
                 spec += ".defaults(to:1337)"
             }
-            let (_, eval, mut time) = setup_time(&spec);
+            let (mir, eval, mut time) = setup_time(&spec);
             let mut eval = eval.into_evaluator();
             time += Duration::from_secs(45);
-            let out_ref = StreamReference::Out(0);
+            let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
             let in_ref = StreamReference::In(0);
             let n = 25;
             for v in 1..=n {
@@ -2733,7 +3172,7 @@ mod tests {
             }
             time += Duration::from_secs(1);
             // 71 secs have passed. All values should be within the window.
-            eval_stream_timed!(eval, 0, vec![], time);
+            eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
             let expected = exp.clone();
             assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
         }
@@ -2759,10 +3198,10 @@ mod tests {
             if *default {
                 spec += ".defaults(to:1337)"
             }
-            let (_, eval, mut time) = setup_time(&spec);
+            let (mir, eval, mut time) = setup_time(&spec);
             let mut eval = eval.into_evaluator();
             time += Duration::from_secs(45);
-            let out_ref = StreamReference::Out(0);
+            let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
             let in_ref = StreamReference::In(0);
             let n = 25;
             for v in 1..=n {
@@ -2771,7 +3210,7 @@ mod tests {
             }
             time += Duration::from_secs(1);
             // 71 secs have passed. All values should be within the window.
-            eval_stream_timed!(eval, 0, vec![], time);
+            eval_stream_timed!(eval, mir.unparameterized_outputs[0].reference, vec![], time);
             let expected = exp.clone();
             assert_eq!(eval.peek_value(out_ref, &Vec::new(), 0).unwrap(), expected);
         }
@@ -2779,12 +3218,12 @@ mod tests {
 
     #[test]
     fn test_filter() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: Int32\n\
                    output b eval when a == 42 with a + 8",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
         accept_input!(eval, start, in_ref, Signed(15));
         eval_stream!(eval, start, out_ref.out_ix(), vec![]);
@@ -2800,12 +3239,12 @@ mod tests {
 
     #[test]
     fn test_spawn_eventbased() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: Int32\n\
                   output b(x: Int32) spawn with a eval with x + a",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.parameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
         accept_input!(eval, start, in_ref, Signed(15));
         spawn_stream!(eval, start, out_ref);
@@ -2821,12 +3260,12 @@ mod tests {
 
     #[test]
     fn test_spawn_timedriven() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: Int32\n\
                   output b(x: Int32) spawn with a eval @1Hz with x + a.hold(or: 42)",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.parameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
 
         time += Duration::from_secs(5);
@@ -2856,12 +3295,12 @@ mod tests {
 
     #[test]
     fn test_spawn_eventbased_unit() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: Int32\n\
                   output b spawn when a == 42 eval with a",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
         accept_input!(eval, start, in_ref, Signed(15));
         spawn_stream!(eval, start, out_ref);
@@ -2882,12 +3321,12 @@ mod tests {
 
     #[test]
     fn test_spawn_timedriven_unit() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: Int32\n\
                   output b spawn when a == 42 eval @1Hz with a.hold(or: 42)",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
 
         time += Duration::from_secs(5);
@@ -2920,14 +3359,14 @@ mod tests {
     // Window access a unit parameterized stream before it is spawned
     #[test]
     fn test_spawn_window_unit() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: Int32\n\
                   output b spawn when a == 42 eval with a\n\
                   output c @1Hz := b.aggregate(over: 1s, using: sum)",
         );
         let mut eval = eval.into_evaluator();
-        let b_ref = StreamReference::Out(0);
-        let c_ref = StreamReference::Out(1);
+        let b_ref = mir.unparameterized_outputs[0].as_stream_ref();
+        let c_ref = mir.unparameterized_outputs[1].as_stream_ref();
         let in_ref = StreamReference::In(0);
 
         //Stream is not spawned but c produced initial value
@@ -2969,14 +3408,14 @@ mod tests {
 
     #[test]
     fn test_both_parameterized_window() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: Int32\n\
                   output b(p) spawn with a eval with p+a\n\
                   output c(p) spawn with a eval @1Hz with b(p).aggregate(over: 2s, using: sum)",
         );
         let mut eval = eval.into_evaluator();
-        let b_ref = StreamReference::Out(0);
-        let c_ref = StreamReference::Out(1);
+        let b_ref = mir.parameterized_outputs[0].as_stream_ref();
+        let c_ref = mir.parameterized_outputs[1].as_stream_ref();
         let in_ref = StreamReference::In(0);
 
         time += Duration::from_secs(1);
@@ -3037,14 +3476,14 @@ mod tests {
 
     #[test]
     fn test_spawn_window_unit3() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: Int32\n\
                   output b(p) spawn with a eval with p+a\n\
                   output c spawn when a == 5 eval @1Hz with b(15).aggregate(over: 2s, using: sum)",
         );
         let mut eval = eval.into_evaluator();
-        let b_ref = StreamReference::Out(0);
-        let c_ref = StreamReference::Out(1);
+        let b_ref = mir.parameterized_outputs[0].as_stream_ref();
+        let c_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
         let empty: Vec<Value> = vec![];
 
@@ -3094,14 +3533,14 @@ mod tests {
     // Window access a unit parameterized stream after it is spawned
     #[test]
     fn test_spawn_window_unit2() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: Int32\n\
                   output b spawn when a == 42 eval with a\n\
                   output c @1Hz := b.aggregate(over: 1s, using: sum)",
         );
         let mut eval = eval.into_evaluator();
-        let b_ref = StreamReference::Out(0);
-        let c_ref = StreamReference::Out(1);
+        let b_ref = mir.unparameterized_outputs[0].as_stream_ref();
+        let c_ref = mir.unparameterized_outputs[1].as_stream_ref();
         let in_ref = StreamReference::In(0);
 
         //Stream is spawned
@@ -3137,16 +3576,16 @@ mod tests {
     // p = false -> get als remaining values
     #[test]
     fn test_spawn_window_parameterized() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: Int32\n\
                   output b(p: Bool) spawn with a == 42 eval when !p || a == 42 with a\n\
                   output c @1Hz := b(false).aggregate(over: 1s, using: sum)\n\
                   output d @1Hz := b(true).aggregate(over: 1s, using: sum)",
         );
         let mut eval = eval.into_evaluator();
-        let b_ref = StreamReference::Out(0);
-        let c_ref = StreamReference::Out(1);
-        let d_ref = StreamReference::Out(2);
+        let b_ref = mir.parameterized_outputs[0].as_stream_ref();
+        let c_ref = mir.unparameterized_outputs[0].as_stream_ref();
+        let d_ref = mir.unparameterized_outputs[1].as_stream_ref();
         let in_ref = StreamReference::In(0);
 
         //Instance b(false) is spawned
@@ -3204,13 +3643,13 @@ mod tests {
 
     #[test]
     fn test_close_parameterized() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: Int32\n\
                   input b: Bool\n\
                   output c(x: Int32) spawn with a close when b && (x % 2 == 0) eval with x + a",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.parameterized_outputs[0].as_stream_ref();
         let a_ref = StreamReference::In(0);
         let b_ref = StreamReference::In(1);
         accept_input!(eval, start, a_ref, Signed(15));
@@ -3258,13 +3697,13 @@ mod tests {
 
     #[test]
     fn test_close_unit() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: Int32\n\
                   input b: Bool\n\
                   output c spawn when a = 42 close when b eval with a",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let a_ref = StreamReference::In(0);
         let b_ref = StreamReference::In(1);
         accept_input!(eval, start, a_ref, Signed(42));
@@ -3300,7 +3739,7 @@ mod tests {
 
     #[test]
     fn test_close_local_timing() {
-        let (_, eval, mut time) = setup(
+        let (mir, eval, mut time) = setup(
             "input a: Int32\n\
                    output c (p) \
                     spawn with a \
@@ -3308,7 +3747,7 @@ mod tests {
                     close @Local(200ms)",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.parameterized_outputs[0].as_stream_ref();
         let mut tracer = NoTracer::default();
 
         time += Duration::from_millis(100);
@@ -3338,12 +3777,12 @@ mod tests {
 
     #[test]
     fn test_close_selfref_unit() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: Int32\n\
                   output c spawn when a = 42 close when c = 1337 eval with a",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let a_ref = StreamReference::In(0);
         accept_input!(eval, start, a_ref, Signed(42));
         spawn_stream!(eval, start, out_ref);
@@ -3371,12 +3810,12 @@ mod tests {
 
     #[test]
     fn test_close_selfref_parameter() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: Int32\n\
                   output c(p: Int32) spawn with a close when c(p) = 1337 eval with p+a",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.parameterized_outputs[0].as_stream_ref();
         let a_ref = StreamReference::In(0);
         accept_input!(eval, start, a_ref, Signed(15));
         spawn_stream!(eval, start, out_ref);
@@ -3414,16 +3853,16 @@ mod tests {
     // p = false -> get all remaining values
     #[test]
     fn test_close_window_parameterized() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: Int32\n\
                   output b(p: Bool) spawn with a == 42  close when b(p) == 1337 eval when !p || a == 42 with a\n\
                   output c @1Hz := b(false).aggregate(over: 1s, using: sum)\n\
                   output d @1Hz := b(true).aggregate(over: 1s, using: sum)",
         );
         let mut eval = eval.into_evaluator();
-        let b_ref = StreamReference::Out(0);
-        let c_ref = StreamReference::Out(1);
-        let d_ref = StreamReference::Out(2);
+        let b_ref = mir.parameterized_outputs[0].as_stream_ref();
+        let c_ref = mir.unparameterized_outputs[0].as_stream_ref();
+        let d_ref = mir.unparameterized_outputs[1].as_stream_ref();
         let in_ref = StreamReference::In(0);
 
         //Intance b(false) is spawned
@@ -3505,14 +3944,14 @@ mod tests {
 
     #[test]
     fn test_close_window_unit() {
-        let (_, eval, mut time) = setup_time(
+        let (mir, eval, mut time) = setup_time(
             "input a: Int32\n\
                   output b spawn when a == 42 close when a = 1337 eval with a\n\
                   output c @1Hz := b.aggregate(over: 1s, using: sum)",
         );
         let mut eval = eval.into_evaluator();
-        let b_ref = StreamReference::Out(0);
-        let c_ref = StreamReference::Out(1);
+        let b_ref = mir.unparameterized_outputs[0].as_stream_ref();
+        let c_ref = mir.unparameterized_outputs[1].as_stream_ref();
         let in_ref = StreamReference::In(0);
 
         //Stream is spawned
@@ -3560,12 +3999,12 @@ mod tests {
 
     #[test]
     fn test_optional_tuple_access() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: (UInt, (Bool, Float))\n\
              output b := a.offset(by: -1).1.0.defaults(to: false)",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let a_ref = StreamReference::In(0);
         accept_input!(
             eval,
@@ -3596,7 +4035,7 @@ mod tests {
 
     #[test]
     fn test_instance_aggr_all_all() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: Int32\n\
                   output b(x: Int32) \
                     spawn with a \
@@ -3605,8 +4044,8 @@ mod tests {
                   output c @a := b.aggregate(over_instances: all, using: forall)",
         );
         let mut eval = eval.into_evaluator();
-        let b_ref = StreamReference::Out(0);
-        let c_ref = StreamReference::Out(1);
+        let b_ref = mir.parameterized_outputs[0].as_stream_ref();
+        let c_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
         accept_input!(eval, start, in_ref, Signed(16));
         spawn_stream!(eval, start, b_ref);
@@ -3685,7 +4124,7 @@ mod tests {
 
     #[test]
     fn test_instance_aggr_all_any() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: Int32\n\
                   output b(x: Int32) \
                     spawn with a \
@@ -3694,8 +4133,8 @@ mod tests {
                   output c @a := b.aggregate(over_instances: all, using: exists)",
         );
         let mut eval = eval.into_evaluator();
-        let b_ref = StreamReference::Out(0);
-        let c_ref = StreamReference::Out(1);
+        let b_ref = mir.parameterized_outputs[0].as_stream_ref();
+        let c_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let in_ref = StreamReference::In(0);
         accept_input!(eval, start, in_ref, Signed(17));
         spawn_stream!(eval, start, b_ref);
@@ -3768,7 +4207,7 @@ mod tests {
 
     #[test]
     fn test_instance_aggr_fresh_all() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a: Int32\n\
                    input i: Int32\n\
                   output b(x: Int32)\n\
@@ -3778,8 +4217,8 @@ mod tests {
                   output c := b.aggregate(over_instances: fresh, using: forall)",
         );
         let mut eval = eval.into_evaluator();
-        let b_ref = StreamReference::Out(0);
-        let c_ref = StreamReference::Out(1);
+        let b_ref = mir.parameterized_outputs[0].as_stream_ref();
+        let c_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let a_ref = StreamReference::In(0);
         let i_ref = StreamReference::In(1);
         accept_input!(eval, start, a_ref, Signed(16));
@@ -3893,7 +4332,7 @@ mod tests {
 
     #[test]
     fn test_multiple_eval_clauses() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a : UInt64\n\
             output b
                 eval @a when a < 10 with a + 1
@@ -3901,7 +4340,7 @@ mod tests {
                 eval @a with a + 3",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let a_ref = StreamReference::In(0);
 
         accept_input!(eval, start, a_ref, Unsigned(0));
@@ -3917,14 +4356,14 @@ mod tests {
 
     #[test]
     fn test_multiple_eval_clauses_no_filter() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a : UInt64\n\
             output b
                 eval @a with a + 1
                 eval @a when a < 20 with a + 2",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let a_ref = StreamReference::In(0);
 
         accept_input!(eval, start, a_ref, Unsigned(0));
@@ -3937,14 +4376,14 @@ mod tests {
 
     #[test]
     fn test_multiple_eval_clauses_different_ac() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a : UInt64\ninput b : UInt64\n\
             output c : UInt64
                 eval @a&&b with 1
                 eval @a with 2",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let a_ref = StreamReference::In(0);
         let b_ref = StreamReference::In(1);
 
@@ -3959,7 +4398,7 @@ mod tests {
 
     #[test]
     fn test_multiple_eval_clauses_ac_and_filter() {
-        let (_, eval, start) = setup(
+        let (mir, eval, start) = setup(
             "input a : UInt64\ninput b : UInt64\n\
             output c : UInt64
                 eval @a&&b when b < 10 with 1
@@ -3968,7 +4407,7 @@ mod tests {
                 eval @a with 4",
         );
         let mut eval = eval.into_evaluator();
-        let out_ref = StreamReference::Out(0);
+        let out_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let a_ref = StreamReference::In(0);
         let b_ref = StreamReference::In(1);
 
@@ -3994,7 +4433,7 @@ mod tests {
     // Corresponds to issue #18
     #[test]
     fn test_parameterized_window_bug() {
-        let (_, eval, mut time) = setup(
+        let (mir, eval, mut time) = setup(
             "input a : Int64
                 output b(p1)
                     spawn with a
@@ -4005,8 +4444,8 @@ mod tests {
                 ",
         );
         let mut eval = eval.into_evaluator();
-        let b_ref = StreamReference::Out(0);
-        let c_ref = StreamReference::Out(1);
+        let b_ref = mir.parameterized_outputs[0].as_stream_ref();
+        let c_ref = mir.parameterized_outputs[1].as_stream_ref();
         let mut tracer = NoTracer::default();
 
         time += Duration::from_millis(1000);
@@ -4052,12 +4491,12 @@ mod tests {
     // Corresponds to issue #19
     #[test]
     fn test_parameterized_window_spawn_bug() {
-        let (_, eval, mut time) = setup(
+        let (mir, eval, mut time) = setup(
             "input a : Int
                        output b spawn @a eval @0.5s with a.aggregate(over: 5s, using: count)",
         );
         let mut eval = eval.into_evaluator();
-        let b_ref = StreamReference::Out(0);
+        let b_ref = mir.unparameterized_outputs[0].as_stream_ref();
         let mut tracer = NoTracer::default();
 
         // A receives a value and b is spawned
@@ -4082,7 +4521,7 @@ mod tests {
     // Corresponds to issue #20
     #[test]
     fn test_parameterized_window_global_freq() {
-        let (_, eval, mut time) = setup(
+        let (mir, eval, mut time) = setup(
             "input page_id: UInt
                     output page_id_visits(pid)
                       spawn with page_id
@@ -4093,8 +4532,8 @@ mod tests {
                       eval @Global(1h) with page_id_visits(pid).aggregate(over: 1h, using: count)",
         );
         let mut eval = eval.into_evaluator();
-        let visits = StreamReference::Out(0);
-        let avg = StreamReference::Out(1);
+        let visits = mir.parameterized_outputs[0].as_stream_ref();
+        let avg = mir.parameterized_outputs[1].as_stream_ref();
         let mut tracer = NoTracer::default();
 
         eval.eval_event(&[Signed(1)], time, &mut tracer);
@@ -4145,7 +4584,7 @@ mod tests {
 
     #[test]
     fn filtered_instance_aggregation() {
-        let (_, eval, mut time) = setup(
+        let (mir, eval, mut time) = setup(
             "input a:  Int64
         input b : Int64
         output c(p) spawn with a
@@ -4156,7 +4595,7 @@ mod tests {
         let mut eval = eval.into_evaluator();
         let mut tracer = NoTracer::default();
 
-        let d_ref = StreamReference::Out(1);
+        let d_ref = mir.unparameterized_outputs[0].as_stream_ref();
 
         eval.eval_event(&[Signed(1), Signed(2)], time, &mut tracer);
         assert_eq!(eval.peek_value(d_ref, &[], 0).unwrap(), Unsigned(0));
@@ -4170,7 +4609,7 @@ mod tests {
 
     #[test]
     fn instance_aggregation_grouping() {
-        let (_, eval, mut time) = setup(
+        let (mir, eval, mut time) = setup(
             "input a:  Int64
         input b : Int64
         output c(p1,p2)
@@ -4184,7 +4623,7 @@ mod tests {
         let mut eval = eval.into_evaluator();
         let mut tracer = NoTracer::default();
 
-        let d_ref = StreamReference::Out(1);
+        let d_ref = mir.parameterized_outputs[1].as_stream_ref();
 
         eval.eval_event(&[Signed(1), Signed(2)], time, &mut tracer);
         time += Duration::from_secs(1);
@@ -4206,7 +4645,7 @@ mod tests {
 
     #[test]
     fn instance_argmin_argmax() {
-        let (_, eval, mut time) = setup(
+        let (mir, eval, mut time) = setup(
             "input a:  Int64
         input b : Int64
         output c(p1,p2)
@@ -4219,8 +4658,8 @@ mod tests {
         let mut eval = eval.into_evaluator();
         let mut tracer = NoTracer::default();
 
-        let d_ref = StreamReference::Out(1);
-        let e_ref = StreamReference::Out(2);
+        let d_ref = mir.unparameterized_outputs[0].as_stream_ref();
+        let e_ref = mir.unparameterized_outputs[1].as_stream_ref();
 
         eval.eval_event(&[Signed(1), Signed(2)], time, &mut tracer);
         time += Duration::from_secs(1);

@@ -9,32 +9,314 @@ pub mod log_printer;
 #[cfg(feature = "statistics_plugin")]
 pub mod statistics_plugin;
 
+pub mod factory;
+
+use crate::time::TimeRepresentation;
 use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::error::Error;
 use std::io::Write;
 use std::marker::PhantomData;
 
-use rtlola_interpreter::monitor::{VerdictRepresentation, Verdicts};
-use rtlola_interpreter::output::{NewVerdictFactory, VerdictFactory};
-use rtlola_interpreter::rtlola_frontend::tag_parser::verbosity_parser::{
+use itertools::Itertools;
+use rtlola_frontend::mir::{InputReference, OutputReference, StreamReference, TriggerReference};
+use rtlola_frontend::tag_parser::verbosity_parser::{
     DebugParser, StreamVerbosity, VerbosityParser,
 };
-use rtlola_interpreter::rtlola_frontend::tag_parser::TagValidator;
-use rtlola_interpreter::rtlola_frontend::{RtLolaError, RtLolaMir};
-use rtlola_interpreter::rtlola_mir::StreamReference;
-use rtlola_interpreter::time::{OutputTimeRepresentation, TimeRepresentation};
+use rtlola_frontend::tag_parser::TagValidator;
+use rtlola_frontend::{RtLolaError, RtLolaMir};
+#[cfg(feature = "serde")]
+use serde::Serialize;
+
+use std::fmt::{Debug, Display, Formatter};
+
+use crate::outputs::factory::{NewVerdictFactory, VerdictFactory};
+use crate::time::OutputTimeRepresentation;
+use crate::value::Value;
+use crate::CondSerialize;
+
+/// Represents the monitor state from the concrete monitor implementation
+/// that the verdicts are derived from
+pub trait RawVerdict {}
+
+/**
+    Provides the functionality to generate a snapshot of the streams values.
+*/
+pub trait VerdictRepresentation: CondSerialize + Sized + Send {
+    /// The corresponding tracer for this verdict
+    type Tracer: Tracer;
+
+    /// Creates a snapshot of the streams values.
+    fn create<RV: Into<Self>>(data: RV) -> Self {
+        data.into()
+    }
+
+    /// Creates a snapshot of the streams values including tracing data.
+    fn with_tracer(self, _tracer: Self::Tracer) -> Self {
+        self
+    }
+
+    /// Returns whether the verdict is empty. I.e. it doesn't contain any information.
+    fn is_empty(&self) -> bool;
+}
+
+impl VerdictRepresentation for TotalIncremental {
+    type Tracer = NoTracer;
+    fn is_empty(&self) -> bool {
+        self.inputs.is_empty() && self.outputs.is_empty() && self.trigger.is_empty()
+    }
+}
+
+impl VerdictRepresentation for Total {
+    type Tracer = NoTracer;
+    fn is_empty(&self) -> bool {
+        self.inputs.is_empty()
+            && self.parameterized_outputs.is_empty()
+            && self.unparameterized_outputs.is_empty()
+    }
+}
+
+impl VerdictRepresentation for Incremental {
+    type Tracer = NoTracer;
+    fn is_empty(&self) -> bool {
+        Vec::is_empty(self)
+    }
+}
+
+impl VerdictRepresentation for TriggerMessages {
+    type Tracer = NoTracer;
+    fn is_empty(&self) -> bool {
+        Vec::is_empty(self)
+    }
+}
+
+/**
+Provides the functionality to collect additional tracing data during evaluation.
+The 'start' methods are guaranteed to be called before the 'end' method, while either both or none of them are called.
+ */
+pub trait Tracer: Default + Clone + Debug + Send + 'static {
+    /// This method is invoked at the start of event parsing
+    fn parse_start(&mut self) {}
+    /// This method is invoked at the end of event parsing
+    fn parse_end(&mut self) {}
+
+    /// This method is invoked at the start of the evaluation cycle.
+    fn eval_start(&mut self) {}
+    /// This method is invoked at the end of the evaluation cycle.
+    fn eval_end(&mut self) {}
+
+    /// This method is invoked at the start of the spawn evaluation of stream `output`
+    fn spawn_start(&mut self, _output: OutputReference) {}
+    /// This method is invoked at the end of the spawn evaluation of stream `output`
+    fn spawn_end(&mut self, _output: OutputReference) {}
+
+    /// This method is invoked at the start of the evaluation of stream `output`
+    fn instance_eval_start(&mut self, _output: OutputReference, _instance: &[Value]) {}
+    /// This method is invoked at the end of the evaluation of stream `output`
+    fn instance_eval_end(&mut self, _output: OutputReference, _instance: &[Value]) {}
+
+    /// This method is invoked at the start of the close evaluation of stream `output`
+    fn close_start(&mut self, _output: OutputReference, _instance: &[Value]) {}
+    /// This method is invoked at the end of the close evaluation of stream `output`
+    fn close_end(&mut self, _output: OutputReference, _instance: &[Value]) {}
+}
+
+/// This tracer provides no tracing data at all and serves as a default value.
+#[cfg_attr(feature = "serde", derive(Serialize))]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoTracer {}
+impl Tracer for NoTracer {}
+
+/// A generic VerdictRepresentation suitable to use with any tracer.
+#[cfg_attr(feature = "serde", derive(Serialize))]
+#[derive(Debug, Clone)]
+pub struct TracingVerdict<T: Tracer, V> {
+    /// The contained tracing information.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub tracer: T,
+    /// The verdict given in the chosen VerdictRepresentation
+    pub verdict: V,
+}
+
+impl<V: VerdictRepresentation, T: Tracer> VerdictRepresentation for TracingVerdict<T, V> {
+    type Tracer = T;
+    fn is_empty(&self) -> bool {
+        self.verdict.is_empty()
+    }
+
+    fn with_tracer(self, tracer: T) -> TracingVerdict<T, V> {
+        let Self { tracer: _, verdict } = self;
+        Self { tracer, verdict }
+    }
+}
+
+impl<RV: RawVerdict, T: Tracer, V: VerdictRepresentation> From<RV> for TracingVerdict<T, V>
+where
+    RV: Into<V>,
+{
+    fn from(value: RV) -> Self {
+        Self {
+            tracer: T::default(),
+            verdict: value.into(),
+        }
+    }
+}
+
+/// A type representing the parameters of a stream.
+/// If a stream is not dynamically created it defaults to `None`.
+/// If a stream is dynamically created but does not have parameters it defaults to `Some(vec![])`
+pub type Parameters = Option<Vec<Value>>;
+
+/// A stream instance. First element represents the parameter values of the instance, the second element the value of the instance.
+pub type Instance = (Parameters, Option<Value>);
+
+/// An enum representing a change in the monitor.
+#[cfg_attr(feature = "serde", derive(Serialize))]
+#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
+pub enum Change {
+    /// Indicates that a new instance of a stream was created with the given values as parameters.
+    Spawn(Vec<Value>),
+    /// Indicates that an instance got a new value. The instance is identified through the given [Parameters].
+    Value(Parameters, Value),
+    /// Indicates that an instance was closed. The given values are the parameters of the closed instance.
+    Close(Vec<Value>),
+}
+
+impl Display for Change {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Change::Spawn(para) => write!(f, "Spawn<{}>", para.iter().join(", ")),
+            Change::Close(para) => write!(f, "Close<{}>", para.iter().join(", ")),
+            Change::Value(para, value) => match para {
+                Some(para) => write!(f, "Instance<{}> = {}", para.iter().join(", "), value),
+                None => write!(f, "Value = {}", value),
+            },
+        }
+    }
+}
+
+/**
+    Represents the changes of the monitor state. Each element represents a set of [Change]s of a specific output stream.
+*/
+pub type Incremental = Vec<(OutputReference, Vec<Change>)>;
+
+/**
+Represents the changes of the monitor state divided into inputs, outputs and trigger.
+Changes of output streams are represented by a set of [Change]s.
+A change of an input is represented by its new [Value].
+A change of a trigger is represented by its [TriggerReference].
+
+Note: Only streams that actually changed are included in the collections.
+ */
+#[cfg_attr(feature = "serde", derive(Serialize))]
+#[derive(Debug, Clone)]
+pub struct TotalIncremental {
+    /// The set of changed inputs.
+    pub inputs: Vec<(InputReference, Value)>,
+    /// The set of changed outputs.
+    pub outputs: Vec<(OutputReference, Vec<Change>)>,
+    /// The set of changed triggers. I.e. all triggers that were activated.
+    pub trigger: Vec<TriggerReference>,
+}
+
+impl PartialEq for TotalIncremental {
+    fn eq(&self, other: &Self) -> bool {
+        self.sorted_inputs() == other.sorted_inputs()
+            && self.sorted_outputs() == other.sorted_outputs()
+    }
+}
+
+impl TotalIncremental {
+    /// Returns the input vector with sorted inputreferences
+    pub fn sorted_inputs(&self) -> Vec<(InputReference, &Value)> {
+        self.inputs
+            .iter()
+            .sorted_by(|lhs, rhs| lhs.0.cmp(&rhs.0))
+            .map(|(i, v)| (*i, v))
+            .collect::<Vec<_>>()
+    }
+
+    /// Returns the output vector with sorted outputreferences
+    pub fn sorted_outputs(&self) -> Vec<(OutputReference, Vec<&Change>)> {
+        self.outputs
+            .iter()
+            .sorted_by(|lhs, rhs| lhs.0.cmp(&rhs.0))
+            .map(|(i, v)| (*i, v.iter().sorted().collect::<Vec<_>>()))
+            .collect::<Vec<_>>()
+    }
+}
+
+impl Total {
+    /// Sorts the instances in the verdict
+    pub fn sort(self) -> Self {
+        let Total {
+            inputs,
+            unparameterized_outputs,
+            mut parameterized_outputs,
+        } = self;
+        parameterized_outputs.iter_mut().for_each(|s| s.sort());
+        Total {
+            inputs,
+            unparameterized_outputs,
+            parameterized_outputs,
+        }
+    }
+}
+
+/// Sorts the instances in the verdict
+pub fn sort_incremental(mut res: Incremental) -> Incremental {
+    res.iter_mut().for_each(|(_, changes)| changes.sort());
+    res
+}
+
+impl Eq for TotalIncremental {}
+
+/**
+    Represents a snapshot of the monitor state containing the current value of each output and input stream.
+*/
+#[cfg_attr(feature = "serde", derive(Serialize))]
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct Total {
+    /// The ith value in this vector is the current value of the ith input stream.
+    pub inputs: Vec<Option<Value>>,
+
+    /// The ith value in this vector is the vector of instances of the ith unparameterized output stream.
+    pub unparameterized_outputs: Vec<Option<Value>>,
+
+    /// The ith value in this vector is the vector of instances of the ith parameterized output stream.
+    /// If the stream has no instance yet, this vector is empty. If a stream is not parameterized, the vector will always be of size 1.
+    pub parameterized_outputs: Vec<Vec<Instance>>,
+}
+
+/**
+    Represents the index and the formatted message of all violated triggers.
+*/
+pub type TriggerMessages = Vec<(OutputReference, Parameters, String)>;
+
+/**
+    The [Verdicts] struct represents the verdict of the API.
+
+    It contains the output of the periodic streams with the `timed` field and the output of the event-based streams with `event`.
+    The field `timed` is a vector, containing all updates of periodic streams since the last event.
+*/
+#[cfg_attr(feature = "serde", derive(Serialize))]
+#[derive(Debug, Clone)]
+pub struct Verdicts<V, VerdictTime: OutputTimeRepresentation> {
+    /// All verdicts caused by timed streams given at each deadline that occurred.
+    pub timed: Vec<(VerdictTime::InnerTime, V)>,
+    /// The verdict that resulted from evaluation the event.
+    pub event: V,
+    /// The time of the event.
+    pub ts: VerdictTime::InnerTime,
+}
 
 /// Struct for a generic factory returning the monitor output
 #[derive(Debug)]
-pub struct VerdictRepresentationFactory<
-    MonitorOutput: VerdictRepresentation,
-    OutputTime: OutputTimeRepresentation,
-> {
+pub struct VerdictRepresentationFactory<MonitorOutput, OutputTime: OutputTimeRepresentation> {
     phantom: PhantomData<(MonitorOutput, OutputTime)>,
 }
 
-impl<MonitorOutput: VerdictRepresentation, OutputTime: OutputTimeRepresentation> Default
+impl<MonitorOutput, OutputTime: OutputTimeRepresentation> Default
     for VerdictRepresentationFactory<MonitorOutput, OutputTime>
 {
     fn default() -> Self {
@@ -44,8 +326,7 @@ impl<MonitorOutput: VerdictRepresentation, OutputTime: OutputTimeRepresentation>
     }
 }
 
-impl<MonitorOutput: VerdictRepresentation, OutputTime: OutputTimeRepresentation>
-    VerdictFactory<MonitorOutput, OutputTime>
+impl<MonitorOutput, OutputTime: OutputTimeRepresentation> VerdictFactory<MonitorOutput, OutputTime>
     for VerdictRepresentationFactory<MonitorOutput, OutputTime>
 {
     type Error = Infallible;
@@ -60,7 +341,7 @@ impl<MonitorOutput: VerdictRepresentation, OutputTime: OutputTimeRepresentation>
     }
 }
 
-impl<MonitorOutput: VerdictRepresentation, OutputTime: OutputTimeRepresentation>
+impl<MonitorOutput, OutputTime: OutputTimeRepresentation>
     NewVerdictFactory<MonitorOutput, OutputTime>
     for VerdictRepresentationFactory<MonitorOutput, OutputTime>
 {
@@ -75,7 +356,7 @@ impl<MonitorOutput: VerdictRepresentation, OutputTime: OutputTimeRepresentation>
 }
 
 /// The main trait that has to be implemented by an output plugin
-pub trait VerdictsSink<V: VerdictRepresentation, T: OutputTimeRepresentation> {
+pub trait VerdictsSink<V, T: OutputTimeRepresentation> {
     /// Error Type of a [VerdictsSink] implementation
     type Error: Error + 'static;
     /// Return Type of a [VerdictsSink] implementation
@@ -91,7 +372,9 @@ pub trait VerdictsSink<V: VerdictRepresentation, T: OutputTimeRepresentation> {
         Vec<Self::Return>,
         VerdictSinkError<Self::Error, <Self::Factory as VerdictFactory<V, T>>::Error>,
     > {
-        let Verdicts { timed, event, ts } = verdicts;
+        let Verdicts {
+            timed, event, ts, ..
+        } = verdicts;
         timed
             .into_iter()
             .chain(vec![(ts, event)])
@@ -133,10 +416,8 @@ pub enum VerdictSinkError<SinkError: Error + 'static, FactoryError: Error + 'sta
     Factory(FactoryError),
 }
 
-impl<SinkError: Error, FactoryError: Error> std::fmt::Display
-    for VerdictSinkError<SinkError, FactoryError>
-{
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl<SinkError: Error, FactoryError: Error> Display for VerdictSinkError<SinkError, FactoryError> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             VerdictSinkError::Sink(e) => write!(f, "{}", e),
             VerdictSinkError::Factory(e) => write!(f, "{}", e),
@@ -158,7 +439,7 @@ impl<SinkError: Error, FactoryError: Error> Error for VerdictSinkError<SinkError
 pub struct ByteSink<
     W: Write,
     Factory: VerdictFactory<MonitorOutput, OutputTime, Record = Verdict>,
-    MonitorOutput: VerdictRepresentation,
+    MonitorOutput,
     OutputTime: OutputTimeRepresentation,
     Verdict: Into<Vec<u8>>,
 > {
@@ -170,7 +451,7 @@ pub struct ByteSink<
 impl<
         W: Write,
         Factory: VerdictFactory<MonitorOutput, OutputTime, Record = Verdict>,
-        MonitorOutput: VerdictRepresentation,
+        MonitorOutput,
         OutputTime: OutputTimeRepresentation,
         Verdict: Into<Vec<u8>>,
     > ByteSink<W, Factory, MonitorOutput, OutputTime, Verdict>
@@ -189,7 +470,7 @@ impl<
 impl<
         W: Write,
         Factory: VerdictFactory<MonitorOutput, OutputTime, Record = Verdict>,
-        MonitorOutput: VerdictRepresentation,
+        MonitorOutput,
         OutputTime: OutputTimeRepresentation,
         Verdict: Into<Vec<u8>>,
     > VerdictsSink<MonitorOutput, OutputTime>
@@ -213,40 +494,29 @@ impl<
 
 /// A sink implementation that is completely discarding the verdicts
 #[derive(Copy, Clone, Debug)]
-pub struct DiscardSink<
-    O: OutputTimeRepresentation,
-    V: VerdictRepresentation,
-    F: VerdictFactory<V, O>,
-> {
+pub struct DiscardSink<O: OutputTimeRepresentation, V, F: VerdictFactory<V, O>> {
     factory: F,
-    verdict: PhantomData<(O, V)>,
+    _phantom: PhantomData<(O, V)>,
 }
 
-impl<
-        O: OutputTimeRepresentation,
-        V: VerdictRepresentation,
-        F: VerdictFactory<V, O, Record = ()>,
-    > DiscardSink<O, V, F>
-{
+impl<O: OutputTimeRepresentation, V, F: VerdictFactory<V, O, Record = ()>> DiscardSink<O, V, F> {
     /// Creates a new [DiscardSink] for a factory that returns `()` as a verdict.
     pub fn new(factory: F) -> Self {
         Self {
             factory,
-            verdict: Default::default(),
+            _phantom: Default::default(),
         }
     }
 }
 
-impl<O: OutputTimeRepresentation, V: VerdictRepresentation> Default
-    for DiscardSink<O, V, EmptyFactory>
-{
+impl<O: OutputTimeRepresentation, V> Default for DiscardSink<O, V, EmptyFactory> {
     fn default() -> Self {
         Self::new(EmptyFactory)
     }
 }
 
-impl<O: OutputTimeRepresentation, V: VerdictRepresentation, F: VerdictFactory<V, O>>
-    VerdictsSink<V, O> for DiscardSink<O, V, F>
+impl<O: OutputTimeRepresentation, V, F: VerdictFactory<V, O>> VerdictsSink<V, O>
+    for DiscardSink<O, V, F>
 {
     type Error = Infallible;
     type Factory = F;
@@ -268,7 +538,7 @@ impl<O: OutputTimeRepresentation, V: VerdictRepresentation, F: VerdictFactory<V,
 #[derive(Default, Copy, Clone, Debug)]
 pub struct EmptyFactory;
 
-impl<V: VerdictRepresentation, O: OutputTimeRepresentation> VerdictFactory<V, O> for EmptyFactory {
+impl<V, O: OutputTimeRepresentation> VerdictFactory<V, O> for EmptyFactory {
     type Error = Infallible;
     type Record = ();
 
@@ -277,9 +547,7 @@ impl<V: VerdictRepresentation, O: OutputTimeRepresentation> VerdictFactory<V, O>
     }
 }
 
-impl<V: VerdictRepresentation, O: OutputTimeRepresentation> NewVerdictFactory<V, O>
-    for EmptyFactory
-{
+impl<V, O: OutputTimeRepresentation> NewVerdictFactory<V, O> for EmptyFactory {
     type CreationData = ();
     type CreationError = Infallible;
 

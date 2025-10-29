@@ -32,18 +32,20 @@ use std::time::{Duration, SystemTime};
 pub use crossbeam_channel::{Receiver, RecvError, RecvTimeoutError, TryRecvError};
 use crossbeam_channel::{Sender, bounded, unbounded};
 use rtlola_frontend::mir::{InputReference, OutputReference, RtLolaMir, Type};
+use rtlola_io_plugins::inputs::EventFactory;
 #[cfg(feature = "serde")]
 use serde::Serialize;
 
 use crate::Monitor;
 use crate::config::{Config, ExecutionMode, OfflineMode, OnlineMode};
-use crate::configuration::time::{OutputTimeRepresentation, RelativeFloat, TimeRepresentation};
 use crate::evaluator::{Evaluator, EvaluatorData};
-use crate::input::EventFactory;
-use crate::monitor::{Incremental, RawVerdict, Tracer, VerdictRepresentation, Verdicts};
+use crate::monitor::RawVerdict;
 use crate::schedule::DynamicSchedule;
 use crate::schedule::schedule_manager::ScheduleManager;
-use crate::time::RealTime;
+use rtlola_io_plugins::outputs::{Incremental, Tracer, VerdictRepresentation, Verdicts};
+use rtlola_io_plugins::time::{
+    OutputTimeRepresentation, RealTime, RelativeFloat, TimeRepresentation,
+};
 
 /// Represents the kind of the verdict. I.e. whether the evaluation was triggered by an event, or by a deadline.
 #[cfg_attr(feature = "serde", derive(Serialize))]
@@ -162,7 +164,7 @@ impl<Source, Mode, Verdict, VerdictTime> QueuedMonitor<Source, Mode, Verdict, Ve
 where
     Source: EventFactory + 'static,
     Mode: ExecutionMode,
-    Verdict: VerdictRepresentation,
+    Verdict: VerdictRepresentation + 'static,
     VerdictTime: OutputTimeRepresentation,
 {
     fn runner<W: Worker<Source, Mode, Verdict, VerdictTime>>(
@@ -257,14 +259,14 @@ where
     The reference is valid for the lifetime of the monitor.
     */
     pub fn name_for_output(&self, id: OutputReference) -> &str {
-        self.ir.outputs[id].name.as_str()
+        self.ir.output(id.sr()).name()
     }
 
     /**
     Get the [OutputReference] of a trigger based on its index.
     */
-    pub fn trigger_stream_index(&self, id: usize) -> usize {
-        self.ir.triggers[id].output_reference.out_ix()
+    pub fn trigger_stream_index(&self, id: usize) -> OutputReference {
+        self.ir.triggers[id].output_reference
     }
 
     /**
@@ -278,7 +280,7 @@ where
     Get the number of output streams (this includes one output stream for each trigger).
     */
     pub fn number_of_output_streams(&self) -> usize {
-        self.ir.outputs.len()
+        self.ir.unparameterized_outputs.len() + self.ir.parameterized_outputs.len()
     }
 
     /**
@@ -303,7 +305,7 @@ where
     The reference is valid for the lifetime of the monitor.
     */
     pub fn type_of_output(&self, id: OutputReference) -> &Type {
-        &self.ir.outputs[id].ty
+        &self.ir.output(id.sr()).ty
     }
 
     /**
@@ -325,7 +327,7 @@ impl<Source, SourceTime, Verdict, VerdictTime>
 where
     Source: EventFactory + 'static,
     SourceTime: TimeRepresentation,
-    Verdict: VerdictRepresentation,
+    Verdict: VerdictRepresentation + 'static + for<'a> From<RawVerdict<'a>>,
     VerdictTime: OutputTimeRepresentation,
 {
     /// setup the api, while providing bounds for the queues.
@@ -341,7 +343,7 @@ where
             .ir
             .inputs
             .iter()
-            .map(|i| (i.name.clone(), i.reference.in_ix()))
+            .map(|i| (i.name.clone(), i.reference))
             .collect();
 
         let (input_send, input_rcv) = input_queue_bound.to_queue();
@@ -383,7 +385,7 @@ where
 impl<Source, Verdict, VerdictTime> QueuedMonitor<Source, OnlineMode, Verdict, VerdictTime>
 where
     Source: EventFactory + 'static,
-    Verdict: VerdictRepresentation,
+    Verdict: VerdictRepresentation + 'static + for<'a> From<RawVerdict<'a>>,
     VerdictTime: OutputTimeRepresentation,
 {
     /// setup the api, while providing bounds for the queues.
@@ -399,7 +401,7 @@ where
             .ir
             .inputs
             .iter()
-            .map(|i| (i.name.clone(), i.reference.in_ix()))
+            .map(|i| (i.name.clone(), i.reference))
             .collect();
 
         let (input_send, input_rcv) = input_queue_bound.to_queue();
@@ -447,7 +449,7 @@ trait Worker<Source, Mode, Verdict, VerdictTime>: Sized
 where
     Source: EventFactory,
     Mode: ExecutionMode,
-    Verdict: VerdictRepresentation,
+    Verdict: VerdictRepresentation + 'static,
     VerdictTime: OutputTimeRepresentation + 'static,
 {
     fn setup(
@@ -505,9 +507,13 @@ where
     output: Sender<QueuedVerdict<Verdict, VerdictTime>>,
 }
 
-impl<Source: EventFactory, Verdict: VerdictRepresentation, VerdictTime: OutputTimeRepresentation>
-    Worker<Source, OnlineMode, Verdict, VerdictTime>
-    for OnlineWorker<Source, Verdict, VerdictTime>
+impl<
+    Source: EventFactory,
+    Verdict: VerdictRepresentation + 'static,
+    VerdictTime: OutputTimeRepresentation,
+> Worker<Source, OnlineMode, Verdict, VerdictTime> for OnlineWorker<Source, Verdict, VerdictTime>
+where
+    Verdict: for<'a> From<RawVerdict<'a>>,
 {
     fn setup(
         config: Config<OnlineMode, VerdictTime>,
@@ -573,7 +579,7 @@ impl<Source: EventFactory, Verdict: VerdictRepresentation, VerdictTime: OutputTi
             let verdict = match item {
                 Ok(WorkItem::Event(e, ts)) => {
                     // Received Event before deadline
-                    let mut tracer = Verdict::Tracing::default();
+                    let mut tracer = Verdict::Tracer::default();
                     tracer.parse_start();
                     let e = self
                         .source
@@ -587,7 +593,7 @@ impl<Source: EventFactory, Verdict: VerdictRepresentation, VerdictTime: OutputTi
                     tracer.eval_end();
 
                     let verdict =
-                        Verdict::create_with_trace(RawVerdict::from(&self.evaluator), tracer);
+                        Verdict::create(RawVerdict::from(&self.evaluator)).with_tracer(tracer);
                     verdict.is_empty().not().then_some(QueuedVerdict {
                         kind: VerdictKind::Event,
                         ts: output_time.convert_into(ts),
@@ -596,7 +602,7 @@ impl<Source: EventFactory, Verdict: VerdictRepresentation, VerdictTime: OutputTi
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     // Deadline occurred before event
-                    let mut tracer = Verdict::Tracing::default();
+                    let mut tracer = Verdict::Tracer::default();
                     tracer.eval_start();
                     let due = next_deadline.expect("timeout to only happen for a deadline.");
                     //println!("Deadline at: {:?} evaluated at: {:?}", self.current_time, self.source_time.convert_from(()));
@@ -607,7 +613,7 @@ impl<Source: EventFactory, Verdict: VerdictRepresentation, VerdictTime: OutputTi
                     tracer.eval_end();
 
                     let verdict =
-                        Verdict::create_with_trace(RawVerdict::from(&self.evaluator), tracer);
+                        Verdict::create(RawVerdict::from(&self.evaluator)).with_tracer(tracer);
                     verdict.is_empty().not().then_some(QueuedVerdict {
                         kind: VerdictKind::Timed,
                         ts: output_time.convert_into(due),
@@ -647,7 +653,7 @@ where
 impl<
     Source: EventFactory,
     SourceTime: TimeRepresentation,
-    Verdict: VerdictRepresentation,
+    Verdict: VerdictRepresentation + 'static + for<'a> From<RawVerdict<'a>>,
     VerdictTime: OutputTimeRepresentation,
 > Worker<Source, OfflineMode<SourceTime>, Verdict, VerdictTime>
     for OfflineWorker<Source, SourceTime, Verdict, VerdictTime>
@@ -739,26 +745,31 @@ impl<
 }
 
 #[cfg(test)]
-#[cfg(not(feature = "serde"))]
 mod tests {
     use std::convert::Infallible;
     use std::thread::sleep;
     use std::time::{Duration, Instant};
 
-    use crate::api::monitor::Change;
     use crate::config::OfflineMode;
-    use crate::input::ArrayFactory;
-    use crate::monitor::{Incremental, Total, TotalIncremental, VerdictRepresentation};
+    use crate::monitor::RawVerdict;
     use crate::queued::{QueuedVerdict, VerdictKind};
-    use crate::time::RelativeFloat;
     use crate::{ConfigBuilder, QueuedMonitor, Value};
+    use rtlola_io_plugins::inputs::VectorFactory;
+    use rtlola_io_plugins::outputs::{
+        Change, Incremental, Total, TotalIncremental, VerdictRepresentation, sort_incremental,
+    };
+    use rtlola_io_plugins::time::RelativeFloat;
 
-    fn setup<const N: usize, V: VerdictRepresentation>(
+    fn setup<
+        'a,
+        const N: usize,
+        V: VerdictRepresentation + 'static + for<'b> From<RawVerdict<'b>>,
+    >(
         spec: &str,
     ) -> (
         Instant,
         QueuedMonitor<
-            ArrayFactory<N, Infallible, [Value; N]>,
+            VectorFactory<Infallible, Vec<Value>>,
             OfflineMode<RelativeFloat>,
             V,
             RelativeFloat,
@@ -768,24 +779,10 @@ mod tests {
         let monitor = ConfigBuilder::new()
             .spec_str(spec)
             .offline::<RelativeFloat>()
-            .with_array_events::<N, Infallible, [Value; N]>()
+            .with_vector_events()
             .with_verdict::<V>()
-            .queued_monitor();
+            .queued_monitor_with_data(N);
         (Instant::now(), monitor)
-    }
-
-    fn sort_total(res: Total) -> Total {
-        let Total {
-            inputs,
-            mut outputs,
-        } = res;
-        outputs.iter_mut().for_each(|s| s.sort());
-        Total { inputs, outputs }
-    }
-
-    fn sort_incremental(mut res: Incremental) -> Incremental {
-        res.iter_mut().for_each(|(_, changes)| changes.sort());
-        res
     }
 
     #[test]
@@ -807,21 +804,24 @@ mod tests {
         let timeout = Duration::from_millis(500);
 
         monitor
-            .accept_event([v.clone()], start.elapsed())
+            .accept_event(vec![v.clone()], start.elapsed())
             .expect("Failed to accept event");
         let res = queue.recv_timeout(timeout).unwrap();
 
         assert!(res.kind == VerdictKind::Event);
         let res = res.verdict;
         assert_eq!(res.inputs[0], Some(v));
-        assert_eq!(res.outputs[0][0], (None, Some(Value::Bool(true))));
-        assert_eq!(res.outputs[1][0], (None, Some(Value::Unsigned(3))));
-        assert_eq!(res.outputs[2][0], (None, Some(Value::Signed(-5))));
+        assert_eq!(res.unparameterized_outputs[0], Some(Value::Bool(true)));
+        assert_eq!(res.unparameterized_outputs[1], Some(Value::Unsigned(3)));
+        assert_eq!(res.unparameterized_outputs[2], Some(Value::Signed(-5)));
         assert_eq!(
-            res.outputs[3][0],
-            (None, Some(Value::try_from(-123.456).unwrap()))
+            res.unparameterized_outputs[3],
+            Some(Value::try_from(-123.456).unwrap())
         );
-        assert_eq!(res.outputs[4][0], (None, Some(Value::Str("foobar".into()))));
+        assert_eq!(
+            res.unparameterized_outputs[4],
+            Some(Value::Str("foobar".into()))
+        );
     }
 
     #[test]
@@ -836,7 +836,7 @@ mod tests {
         let n = 25;
         let mut time = Duration::from_secs(45);
         monitor
-            .accept_event([Value::Unsigned(1)], time)
+            .accept_event(vec![Value::Unsigned(1)], time)
             .expect("Failed to accept event");
 
         let res: Vec<_> = (0..11)
@@ -847,13 +847,13 @@ mod tests {
         assert!(res.iter().all(|v| v.kind == VerdictKind::Timed));
         assert!(res.iter().all(|QueuedVerdict { ts, verdict, .. }| {
             ts.as_secs() % 4 == 0
-                && verdict[0].0 == 0
+                && verdict[0].0 == monitor.ir.unparameterized_outputs[0].reference
                 && verdict[0].1[0] == Change::Value(None, Value::Unsigned(0))
         }));
         for v in 2..=n {
             time += Duration::from_secs(1);
             monitor
-                .accept_event([Value::Unsigned(v)], time)
+                .accept_event(vec![Value::Unsigned(v)], time)
                 .expect("Failed to accept event");
             if (v - 1) % 4 == 0 {
                 let res = output.recv_timeout(timeout).unwrap();
@@ -881,23 +881,24 @@ mod tests {
         let output = monitor.output_queue();
         monitor.start().expect("Failed to start monitor");
         monitor
-            .accept_event([Value::Signed(15), Value::None], Duration::from_secs(1))
+            .accept_event(vec![Value::Signed(15), Value::None], Duration::from_secs(1))
             .expect("Failed to accept event");
         let res = output.recv_timeout(timeout).unwrap();
 
         let expected = Total {
             inputs: vec![Some(Value::Signed(15)), None],
-            outputs: vec![
-                vec![(Some(vec![Value::Signed(15)]), Some(Value::Signed(30)))],
-                vec![(None, None)],
-            ],
+            parameterized_outputs: vec![vec![(
+                Some(vec![Value::Signed(15)]),
+                Some(Value::Signed(30)),
+            )]],
+            unparameterized_outputs: vec![None],
         };
         assert_eq!(res.kind, VerdictKind::Event);
-        assert_eq!(sort_total(res.verdict), sort_total(expected));
+        assert_eq!(res.verdict.sort(), expected.sort());
 
         monitor
             .accept_event(
-                [Value::Signed(20), Value::Signed(7)],
+                vec![Value::Signed(20), Value::Signed(7)],
                 Duration::from_secs(2),
             )
             .expect("Failed to accept event");
@@ -905,34 +906,30 @@ mod tests {
 
         let expected = Total {
             inputs: vec![Some(Value::Signed(20)), Some(Value::Signed(7))],
-            outputs: vec![
-                vec![
-                    (Some(vec![Value::Signed(15)]), Some(Value::Signed(35))),
-                    (Some(vec![Value::Signed(20)]), Some(Value::Signed(40))),
-                ],
-                vec![(None, Some(Value::Signed(7)))],
-            ],
+            parameterized_outputs: vec![vec![
+                (Some(vec![Value::Signed(15)]), Some(Value::Signed(35))),
+                (Some(vec![Value::Signed(20)]), Some(Value::Signed(40))),
+            ]],
+            unparameterized_outputs: vec![Some(Value::Signed(7))],
         };
         assert_eq!(res.kind, VerdictKind::Event);
-        assert_eq!(sort_total(res.verdict), sort_total(expected));
+        assert_eq!(res.verdict.sort(), expected.sort());
 
         monitor
-            .accept_event([Value::None, Value::Signed(42)], Duration::from_secs(3))
+            .accept_event(vec![Value::None, Value::Signed(42)], Duration::from_secs(3))
             .expect("Failed to accept event");
         let res = output.recv_timeout(timeout).unwrap();
 
         let expected = Total {
             inputs: vec![Some(Value::Signed(20)), Some(Value::Signed(42))],
-            outputs: vec![
-                vec![
-                    (Some(vec![Value::Signed(15)]), Some(Value::Signed(35))),
-                    (Some(vec![Value::Signed(20)]), Some(Value::Signed(40))),
-                ],
-                vec![(None, Some(Value::Signed(42)))],
-            ],
+            parameterized_outputs: vec![vec![
+                (Some(vec![Value::Signed(15)]), Some(Value::Signed(35))),
+                (Some(vec![Value::Signed(20)]), Some(Value::Signed(40))),
+            ]],
+            unparameterized_outputs: vec![Some(Value::Signed(42))],
         };
         assert_eq!(res.kind, VerdictKind::Event);
-        assert_eq!(sort_total(res.verdict), sort_total(expected));
+        assert_eq!(res.verdict.sort(), expected.sort());
     }
 
     #[test]
@@ -949,7 +946,7 @@ mod tests {
         let output = monitor.output_queue();
         monitor.start().expect("Failed to start monitor");
         monitor
-            .accept_event([Value::Signed(15)], Duration::from_secs(1))
+            .accept_event(vec![Value::Signed(15)], Duration::from_secs(1))
             .expect("Failed to accept event");
         let res = output.recv_timeout(timeout).unwrap();
 
@@ -960,7 +957,10 @@ mod tests {
         ];
         expected.sort();
         assert_eq!(res.kind, VerdictKind::Event);
-        assert_eq!(res.verdict[0].0, 0);
+        assert_eq!(
+            res.verdict[0].0,
+            monitor.ir.parameterized_outputs[0].reference
+        );
 
         assert_eq!(sort_incremental(res.verdict)[0].1, expected);
     }

@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 use std::time::Duration;
 
-use rtlola_frontend::mir::{Deadline, OutputReference, RtLolaMir, Stream, Task};
+use rtlola_frontend::mir::{Deadline, OutputReference, RtLolaMir, Task};
 
 use crate::schedule::dynamic_schedule::DynamicSchedule;
 use crate::{Time, Value};
@@ -36,9 +36,9 @@ impl EvaluationTask {
     pub(crate) fn get_sort_key(&self, ir: &RtLolaMir) -> usize {
         match self {
             EvaluationTask::Evaluate(idx, _) | EvaluationTask::EvaluateInstances(idx) => {
-                ir.outputs[*idx].eval_layer().inner()
+                ir.output(idx.sr()).eval_layer().inner()
             }
-            EvaluationTask::Spawn(idx) => ir.outputs[*idx].spawn_layer().inner(),
+            EvaluationTask::Spawn(idx) => ir.output(idx.sr()).spawn_layer().inner(),
             EvaluationTask::Close(_, _) | EvaluationTask::CloseInstances(_) => usize::MAX,
         }
     }
