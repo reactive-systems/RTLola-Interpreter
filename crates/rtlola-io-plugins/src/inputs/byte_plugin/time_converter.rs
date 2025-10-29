@@ -1,6 +1,8 @@
 //! Module that contains the [TimeConverter] and implementations for some [rtlola_interpreter::time::TimeRepresentation]
-use rtlola_interpreter::input::{AssociatedEventFactory, EventFactory};
-use rtlola_interpreter::time::{DelayTime, RealTime, TimeRepresentation};
+use crate::{
+    inputs::{AssociatedEventFactory, EventFactory},
+    time::{DelayTime, RealTime, TimeRepresentation},
+};
 
 /// Trait to convert a value interpreted as time to a [TimeRepresentation] used by the [rtlola_interpreter::Monitor].
 pub trait TimeConverter<T: TimeRepresentation>: Sized + AssociatedEventFactory {

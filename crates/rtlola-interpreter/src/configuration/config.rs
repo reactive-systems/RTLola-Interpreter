@@ -4,13 +4,17 @@ use std::marker::PhantomData;
 use std::time::SystemTime;
 
 use rtlola_frontend::RtLolaMir;
+use rtlola_io_plugins::{
+    inputs::{EventFactory, EventFactoryError},
+    outputs::{Incremental, VerdictRepresentation},
+};
 
-use crate::Monitor;
 #[cfg(feature = "queued-api")]
 use crate::QueuedMonitor;
-use crate::input::{EventFactory, EventFactoryError};
-use crate::monitor::{Incremental, VerdictRepresentation};
-use crate::time::{OutputTimeRepresentation, RealTime, RelativeFloat, TimeRepresentation};
+use crate::{Monitor, monitor::RawVerdict};
+use rtlola_io_plugins::time::{
+    OutputTimeRepresentation, RealTime, RelativeFloat, TimeRepresentation,
+};
 
 /**
 `Config` combines an RTLola specification in [RtLolaMir] form with various configuration parameters for the interpreter.
@@ -97,7 +101,7 @@ where
 impl<
     Source: EventFactory + 'static,
     Mode: ExecutionMode,
-    Verdict: VerdictRepresentation,
+    Verdict: VerdictRepresentation + for<'a> From<RawVerdict<'a>>,
     VerdictTime: OutputTimeRepresentation,
 > MonitorConfig<Source, Mode, Verdict, VerdictTime>
 {
@@ -136,7 +140,7 @@ impl<
 impl<
     Source: EventFactory + 'static,
     SourceTime: TimeRepresentation,
-    Verdict: VerdictRepresentation,
+    Verdict: VerdictRepresentation + 'static + for<'a> From<RawVerdict<'a>>,
     VerdictTime: OutputTimeRepresentation,
 > MonitorConfig<Source, OfflineMode<SourceTime>, Verdict, VerdictTime>
 {
@@ -168,7 +172,7 @@ impl<
 #[cfg(feature = "queued-api")]
 impl<
     Source: EventFactory + 'static,
-    Verdict: VerdictRepresentation,
+    Verdict: VerdictRepresentation + 'static + for<'a> From<RawVerdict<'a>>,
     VerdictTime: OutputTimeRepresentation,
 > MonitorConfig<Source, OnlineMode, Verdict, VerdictTime>
 {
@@ -213,7 +217,10 @@ impl<Mode: ExecutionMode, OutputTime: OutputTimeRepresentation> Config<Mode, Out
     }
 
     /// Turn the configuration into the [Monitor] API.
-    pub fn monitor<Source: EventFactory, Verdict: VerdictRepresentation>(
+    pub fn monitor<
+        Source: EventFactory,
+        Verdict: VerdictRepresentation + for<'a> From<RawVerdict<'a>>,
+    >(
         self,
         data: Source::CreationData,
     ) -> Result<Monitor<Source, Mode, Verdict, OutputTime>, EventFactoryError> {

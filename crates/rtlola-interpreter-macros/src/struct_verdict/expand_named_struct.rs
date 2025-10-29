@@ -72,60 +72,60 @@ pub(crate) fn expand_named_struct(input: &DeriveInput) -> TokenStream {
                 let val_ident = new_snake_ident(f.ident.as_ref().unwrap(), "val");
                 let ident = f.ident.as_ref().unwrap();
                 let (decon, field_init) = if let Some((params, val)) = hashmap_types(&f.ty) {
-                    let decon = quote! {rtlola_interpreter::output::StreamValue::Instances(#val_ident)};
+                    let decon = quote! {rtlola_io_plugins::outputs::factory::StreamValue::Instances(#val_ident)};
                     let params_count = params.len();
                     let params_idents: Vec<Ident> = (1..=params_count).map(|idx| format_ident!("p{}", idx)).collect();
                     let field_init = if is_trigger && is_bool_generic(val) {
                         quote! {
                             #ident: #val_ident.into_iter().map(|(params, val)|{
                             let got_number_params = params.len();
-                            let [#(#params_idents),*]: [rtlola_interpreter::Value; #params_count] = params.try_into().map_err(|_| rtlola_interpreter::output::FromValuesError::InvalidHashMap{stream_name: #stream_name.to_string(), expected_num_params: #params_count, got_number_params})?;
+                            let [#(#params_idents),*]: [rtlola_io_plugins::value::Value; #params_count] = params.try_into().map_err(|_| rtlola_io_plugins::outputs::factory::FromValuesError::InvalidHashMap{stream_name: #stream_name.to_string(), expected_num_params: #params_count, got_number_params})?;
                             Ok(
-                                ((#(<rtlola_interpreter::Value as TryInto<#params>>::try_into(#params_idents)?),*), true)
+                                ((#(<rtlola_io_plugins::value::Value as TryInto<#params>>::try_into(#params_idents)?),*), true)
                             )
-                        }).collect::<Result<_,rtlola_interpreter::output::FromValuesError>>()?
+                        }).collect::<Result<_,rtlola_io_plugins::outputs::factory::FromValuesError>>()?
                         }
                     } else {
                         quote! {
                             #ident: #val_ident.into_iter().map(|(params, val)|{
                             let got_number_params = params.len();
-                            let [#(#params_idents),*]: [rtlola_interpreter::Value; #params_count] = params.try_into().map_err(|_| rtlola_interpreter::output::FromValuesError::InvalidHashMap{stream_name: #stream_name.to_string(), expected_num_params: #params_count, got_number_params})?;
+                            let [#(#params_idents),*]: [rtlola_io_plugins::value::Value; #params_count] = params.try_into().map_err(|_| rtlola_io_plugins::outputs::factory::FromValuesError::InvalidHashMap{stream_name: #stream_name.to_string(), expected_num_params: #params_count, got_number_params})?;
                             Ok(
-                                ((#(<rtlola_interpreter::Value as TryInto<#params>>::try_into(#params_idents)?),*), <rtlola_interpreter::Value as TryInto<#val>>::try_into(val)?)
+                                ((#(<rtlola_io_plugins::value::Value as TryInto<#params>>::try_into(#params_idents)?),*), <rtlola_io_plugins::value::Value as TryInto<#val>>::try_into(val)?)
                             )
-                        }).collect::<Result<_,rtlola_interpreter::output::FromValuesError>>()?
+                        }).collect::<Result<_,rtlola_io_plugins::outputs::factory::FromValuesError>>()?
                         }
                     };
                     (decon, field_init)
                 }  else if let Some(params) = hashset_types(&f.ty){
                     if is_trigger {
-                        let decon = quote! {rtlola_interpreter::output::StreamValue::Instances(#val_ident)};
+                        let decon = quote! {rtlola_io_plugins::outputs::factory::StreamValue::Instances(#val_ident)};
                         let params_count = params.len();
                         let params_idents: Vec<Ident> = (1..=params_count).map(|idx| format_ident!("p{}", idx)).collect();
                         let field_init = quote! {
                             #ident: #val_ident.into_iter().map(|(params, _)|{
                             let got_number_params = params.len();
-                            let [#(#params_idents),*]: [rtlola_interpreter::Value; #params_count] = params.try_into().map_err(|_| rtlola_interpreter::output::FromValuesError::InvalidHashMap{stream_name: #stream_name.to_string(), expected_num_params: #params_count, got_number_params})?;
+                            let [#(#params_idents),*]: [rtlola_io_plugins::value::Value; #params_count] = params.try_into().map_err(|_| rtlola_io_plugins::outputs::factory::FromValuesError::InvalidHashMap{stream_name: #stream_name.to_string(), expected_num_params: #params_count, got_number_params})?;
                             Ok(
-                                (#(<rtlola_interpreter::Value as TryInto<#params>>::try_into(#params_idents)?),*)
+                                (#(<rtlola_io_plugins::value::Value as TryInto<#params>>::try_into(#params_idents)?),*)
                             )
-                        }).collect::<Result<_,rtlola_interpreter::output::FromValuesError>>()?
+                        }).collect::<Result<_,rtlola_io_plugins::outputs::factory::FromValuesError>>()?
                         };
                         (decon, field_init)
                     } else {
                         panic!("HashSet field type is only valid for triggers");
                     }
                 } else if let Some(inner) = option_inner_type(&f.ty) {
-                    let decon = quote! {rtlola_interpreter::output::StreamValue::Stream(#val_ident)};
-                    let field_init = quote! {#ident: #val_ident.map(<rtlola_interpreter::Value as TryInto<#inner>>::try_into).transpose()?};
+                    let decon = quote! {rtlola_io_plugins::outputs::factory::StreamValue::Stream(#val_ident)};
+                    let field_init = quote! {#ident: #val_ident.map(<rtlola_io_plugins::value::Value as TryInto<#inner>>::try_into).transpose()?};
                     (decon, field_init)
                 } else {
-                    let decon = quote! {rtlola_interpreter::output::StreamValue::Stream(#val_ident)};
+                    let decon = quote! {rtlola_io_plugins::outputs::factory::StreamValue::Stream(#val_ident)};
                     let ty = &f.ty;
                     let field_init = if is_trigger && is_bool(ty) {
                         quote! {#ident: #val_ident.is_some()}
                     } else {
-                        quote! {#ident: <rtlola_interpreter::Value as TryInto<#ty>>::try_into(#val_ident.ok_or_else(|| rtlola_interpreter::output::FromValuesError::ExpectedValue{stream_name: #stream_name.to_string()})?)?}
+                        quote! {#ident: <rtlola_io_plugins::value::Value as TryInto<#ty>>::try_into(#val_ident.ok_or_else(|| rtlola_io_plugins::outputs::factory::FromValuesError::ExpectedValue{stream_name: #stream_name.to_string()})?)?}
                     };
                     (decon, field_init)
                 };
@@ -170,18 +170,18 @@ pub(crate) fn expand_named_struct(input: &DeriveInput) -> TokenStream {
         .collect();
 
     quote! {
-        impl #impl_generics rtlola_interpreter::output::FromValues for #name #ty_generics #where_clause {
+        impl #impl_generics rtlola_io_plugins::outputs::factory::FromValues for #name #ty_generics #where_clause {
             type OutputTime = #time_type;
 
             fn streams() -> Vec<String> {
                 vec![#(#stream_names.to_string()),*]
             }
 
-            fn construct(ts: Self::OutputTime, data: Vec<rtlola_interpreter::output::StreamValue>) -> Result<Self, rtlola_interpreter::output::FromValuesError> {
-                let [#(#deconstructor),*]: [rtlola_interpreter::output::StreamValue; #num_streams] =
+            fn construct(ts: Self::OutputTime, data: Vec<rtlola_io_plugins::outputs::factory::StreamValue>) -> Result<Self, rtlola_io_plugins::outputs::factory::FromValuesError> {
+                let [#(#deconstructor),*]: [rtlola_io_plugins::outputs::factory::StreamValue; #num_streams] =
                     data.try_into().expect("Mapping to work!")
                 else {
-                    return Err(rtlola_interpreter::output::FromValuesError::StreamKindMismatch);
+                    return Err(rtlola_io_plugins::outputs::factory::FromValuesError::StreamKindMismatch);
                 };
                 Ok(
                     Self{

@@ -5,15 +5,17 @@ use std::io::Write;
 use std::marker::PhantomData;
 
 use jsonl::WriteError;
-use rtlola_interpreter::monitor::{Change, TotalIncremental, VerdictRepresentation};
-use rtlola_interpreter::output::NewVerdictFactory;
-use rtlola_interpreter::rtlola_frontend::tag_parser::verbosity_parser::StreamVerbosity;
-use rtlola_interpreter::rtlola_mir::{RtLolaMir, StreamReference};
-use rtlola_interpreter::time::OutputTimeRepresentation;
-use rtlola_interpreter::Value;
+use rtlola_frontend::mir::StreamReference;
+use rtlola_frontend::tag_parser::verbosity_parser::StreamVerbosity;
+use rtlola_frontend::RtLolaMir;
 use rust_decimal::prelude::ToPrimitive;
 use serde::{Deserialize, Serialize};
 use serde_json::value::Value as JsonValue;
+
+use crate::outputs::factory::NewVerdictFactory;
+use crate::outputs::{Change, TotalIncremental};
+use crate::time::OutputTimeRepresentation;
+use crate::value::Value;
 
 use super::{VerbosityAnnotations, VerdictFactory, VerdictsSink};
 
@@ -21,7 +23,7 @@ use super::{VerbosityAnnotations, VerdictFactory, VerdictsSink};
 #[derive(Debug)]
 pub struct JsonSink<
     Factory: VerdictFactory<MonitorOutput, OutputTime>,
-    MonitorOutput: VerdictRepresentation,
+    MonitorOutput,
     OutputTime: OutputTimeRepresentation,
     W: Write,
 > {
@@ -33,7 +35,7 @@ pub struct JsonSink<
 
 impl<
         Factory: VerdictFactory<MonitorOutput, OutputTime>,
-        MonitorOutput: VerdictRepresentation,
+        MonitorOutput,
         OutputTime: OutputTimeRepresentation,
         W: Write,
     > JsonSink<Factory, MonitorOutput, OutputTime, W>
@@ -51,7 +53,7 @@ impl<
 
 impl<
         Factory: VerdictFactory<MonitorOutput, OutputTime, Record = Option<FactoryVerdict>>,
-        MonitorOutput: VerdictRepresentation,
+        MonitorOutput,
         OutputTime: OutputTimeRepresentation,
         W: Write,
         FactoryVerdict: Serialize,

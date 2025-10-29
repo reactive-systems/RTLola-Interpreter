@@ -106,7 +106,7 @@ impl EnumComposer {
                             });
                             Some(ty.to_token_stream())
                         },
-                        Fields::Unit => Some(quote! {rtlola_interpreter::input::NoEvent}),
+                        Fields::Unit => Some(quote! {rtlola_io_plugins::inputs::NoEvent}),
                     };
                     ty.map(|t| (v_ident.clone(), t))
                 } else {
@@ -120,7 +120,7 @@ impl EnumComposer {
             .map(|(ident, ty)| {
                 (
                     field_name(ident),
-                    quote! {<#ty as rtlola_interpreter::input::AssociatedEventFactory>::Factory},
+                    quote! {<#ty as rtlola_io_plugins::inputs::AssociatedEventFactory>::Factory},
                 )
             })
             .unzip();
@@ -166,7 +166,7 @@ impl ComposingDeriver for EnumComposer {
                             }
                         } else {
                             quote! {
-                                #name::#id{..} => Err(rtlola_interpreter::input::EventFactoryError::VariantIgnored(#id_str.to_string()))
+                                #name::#id{..} => Err(rtlola_io_plugins::inputs::EventFactoryError::VariantIgnored(#id_str.to_string()))
                             }
                         }
                     },
@@ -178,7 +178,7 @@ impl ComposingDeriver for EnumComposer {
                             }
                         } else {
                             quote! {
-                                #name::#id(_) => Err(rtlola_interpreter::input::EventFactoryError::VariantIgnored(#id_str.to_string()))
+                                #name::#id(_) => Err(rtlola_io_plugins::inputs::EventFactoryError::VariantIgnored(#id_str.to_string()))
                             }
                         }
                     },
@@ -190,18 +190,18 @@ impl ComposingDeriver for EnumComposer {
                             }
                         } else {
                             quote! {
-                                #name::#id(#(#fields),*) => Err(rtlola_interpreter::input::EventFactoryError::VariantIgnored(#id_str.to_string()))
+                                #name::#id(#(#fields),*) => Err(rtlola_io_plugins::inputs::EventFactoryError::VariantIgnored(#id_str.to_string()))
                             }
                         }
                     },
                     Fields::Unit => {
                         if !attr.ignore {
                             quote! {
-                                #name::#id => Ok(self.#field_name.get_event(rtlola_interpreter::input::NoEvent)?)
+                                #name::#id => Ok(self.#field_name.get_event(rtlola_io_plugins::inputs::NoEvent)?)
                             }
                         } else {
                             quote! {
-                                #name::#id => Err(rtlola_interpreter::input::EventFactoryError::VariantIgnored(#id_str.to_string()))
+                                #name::#id => Err(rtlola_io_plugins::inputs::EventFactoryError::VariantIgnored(#id_str.to_string()))
                             }
                         }
                     },
@@ -210,7 +210,7 @@ impl ComposingDeriver for EnumComposer {
             .collect();
 
         quote! {
-            fn get_event(&self, rec: Self::Record) -> Result<rtlola_interpreter::monitor::Event, Self::Error>{
+            fn get_event(&self, rec: Self::Record) -> Result<rtlola_io_plugins::inputs::Event, Self::Error>{
                 match rec {
                     #(
                        #match_lines

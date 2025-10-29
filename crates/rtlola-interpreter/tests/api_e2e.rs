@@ -18,10 +18,10 @@ use junit_report::{
 };
 use ordered_float::NotNan;
 use rtlola_frontend::mir::Type;
-use rtlola_interpreter::input::{InputMap, MappedFactory};
-use rtlola_interpreter::monitor::{Monitor, TriggerMessages};
-use rtlola_interpreter::time::RelativeFloat;
-use rtlola_interpreter::{ConfigBuilder, Value};
+use rtlola_interpreter::{ConfigBuilder, Monitor, Value};
+use rtlola_io_plugins::inputs::{InputMap, MappedFactory};
+use rtlola_io_plugins::outputs::TriggerMessages;
+use rtlola_io_plugins::time::RelativeFloat;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 

@@ -22,6 +22,7 @@ keywords = ["verification", "interpreter", "monitoring"]
 
 [dependencies]
 rtlola-frontend = { git = "ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git", branch = "development" }
+rtlola-io-plugins = { path = "../rtlola-io-plugins", default-features = false }
 ordered-float = "3.2.0"
 rust_decimal = { version = "1.36.0", features = [
     "maths",
@@ -55,8 +56,8 @@ num = "0.3.1" # infinite precision rationals
 
 [features]
 queued-api = ["dep:crossbeam-channel"]
-serde = ["dep:serde", "ordered-float/serde"]
-default = ["queued-api"]
+serde = ["dep:serde", "ordered-float/serde", "rtlola-io-plugins/serde"]
+default = ["serde"]
 
 [dev-dependencies]
 serde = "1.0.145"
@@ -68,8 +69,17 @@ clap = { version = "4.0.9", features = [
     "cargo",
 ] } # command line parsing for custom api test
 crossterm = "0.25.0" # terminal output
+rtlola-interpreter-macros = { path = "../rtlola-interpreter-macros" }
+rtlola-io-plugins = { path = "../rtlola-io-plugins", features = [
+    "byte_plugin", "csv_plugin", "json_plugin"
+] }
 
 [[test]]
 name = "api"
 path = "tests/api_e2e.rs"
 harness = false
+
+[[example]]
+name = "tutorial"
+path = "examples/tutorial.rs"
+required_features = ["rtlola-io-plugins/byte_plugin"]

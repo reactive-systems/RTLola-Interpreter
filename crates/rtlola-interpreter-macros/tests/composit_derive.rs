@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 
-use rtlola_interpreter::input::{AssociatedEventFactory, EventFactory, EventFactoryError};
 use rtlola_interpreter::rtlola_mir::InputReference;
 use rtlola_interpreter::Value;
 use rtlola_interpreter_macros::{CompositFactory, ValueFactory};
+use rtlola_io_plugins::inputs::{AssociatedEventFactory, EventFactory, EventFactoryError};
 
 #[test]
 fn simple() {

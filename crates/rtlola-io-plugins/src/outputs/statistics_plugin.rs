@@ -7,10 +7,11 @@ use std::time::{Duration, Instant};
 use crossterm::cursor::MoveToPreviousLine;
 use crossterm::execute;
 use crossterm::terminal::{Clear, ClearType};
-use rtlola_interpreter::monitor::{TotalIncremental, Tracer, TracingVerdict};
-use rtlola_interpreter::output::NewVerdictFactory;
-use rtlola_interpreter::rtlola_frontend::RtLolaMir;
-use rtlola_interpreter::time::OutputTimeRepresentation;
+use rtlola_frontend::RtLolaMir;
+
+use crate::outputs::factory::NewVerdictFactory;
+use crate::outputs::{TotalIncremental, Tracer, TracingVerdict};
+use crate::time::OutputTimeRepresentation;
 
 use super::{VerdictFactory, VerdictsSink};
 
@@ -98,7 +99,9 @@ impl<OutputTime: OutputTimeRepresentation>
         res: TracingVerdict<EvalTimeTracer, TotalIncremental>,
         _ts: OutputTime::InnerTime,
     ) -> Result<Self::Record, Self::Error> {
-        let TracingVerdict { tracer, verdict } = res;
+        let TracingVerdict {
+            tracer, verdict, ..
+        } = res;
         self.new_cycle(tracer);
         for trigger in verdict.trigger {
             self.trigger(trigger);

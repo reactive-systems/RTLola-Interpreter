@@ -6,11 +6,11 @@ use std::marker::PhantomData;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use rtlola_interpreter::monitor::{TotalIncremental, TracingVerdict};
 use rtlola_interpreter::queued::{QueuedVerdict, Receiver, RecvTimeoutError};
-use rtlola_interpreter::time::OutputTimeRepresentation;
 use rtlola_io_plugins::outputs::statistics_plugin::{EvalTimeTracer, StatisticsVerdictSink};
 use rtlola_io_plugins::outputs::VerdictsSink;
+use rtlola_io_plugins::outputs::{TotalIncremental, TracingVerdict};
+use rtlola_io_plugins::time::OutputTimeRepresentation;
 
 /// The possible targets at which the output of the interpreter can be directed.
 #[derive(Debug, Clone, Default)]

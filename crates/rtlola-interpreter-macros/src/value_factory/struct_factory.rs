@@ -63,16 +63,16 @@ pub(crate) fn expand_named_struct(input: &DeriveInput) -> TokenStream {
         .unzip();
 
     quote! {
-        impl #impl_generics rtlola_interpreter::input::InputMap for #name #ty_generics #where_clause {
+        impl #impl_generics rtlola_io_plugins::inputs::InputMap for #name #ty_generics #where_clause {
             type CreationData = ();
-            type Error = rtlola_interpreter::input::EventFactoryError;
+            type Error = rtlola_io_plugins::inputs::EventFactoryError;
 
-            fn func_for_input(name: &str, data: Self::CreationData) -> Result<rtlola_interpreter::input::ValueGetter<Self, Self::Error>, Self::Error>{
+            fn func_for_input(name: &str, data: Self::CreationData) -> Result<rtlola_io_plugins::inputs::ValueGetter<Self, Self::Error>, Self::Error>{
                 match name {
                     #(
                         #field_names => Ok(Box::new(|data| Ok(data.#field_idents.clone().try_into()?))),
                     )*
-                    _ => Err(rtlola_interpreter::input::EventFactoryError::InputStreamUnknown(vec![name.to_string()]))
+                    _ => Err(rtlola_io_plugins::inputs::EventFactoryError::InputStreamUnknown(vec![name.to_string()]))
                 }
             }
         }
@@ -100,7 +100,7 @@ pub(crate) fn expand_unnamed_struct(input: &DeriveInput) -> TokenStream {
     let num_inputs = fields.len();
     let from_type: Vec<_> = fields
         .iter()
-        .map(|_| quote! {rtlola_interpreter::Value})
+        .map(|_| quote! {rtlola_io_plugins::value::Value})
         .collect();
     let field_names: Vec<_> = fields
         .iter()
@@ -108,7 +108,7 @@ pub(crate) fn expand_unnamed_struct(input: &DeriveInput) -> TokenStream {
         .map(|(idx, field)| format_ident!("inner_{idx}", span = field.span()))
         .collect();
     let inner_type = quote! {
-        rtlola_interpreter::input::ArrayFactory<
+        rtlola_io_plugins::inputs::ArrayFactory<
                 #num_inputs,
                 std::convert::Infallible,
                 (#(#from_type),*)
@@ -117,27 +117,27 @@ pub(crate) fn expand_unnamed_struct(input: &DeriveInput) -> TokenStream {
     let type_args: Vec<_> = generics.params.iter().collect();
 
     quote! {
-        impl #impl_generics rtlola_interpreter::input::AssociatedEventFactory for #name #ty_generics #where_clause {
+        impl #impl_generics rtlola_io_plugins::inputs::AssociatedEventFactory for #name #ty_generics #where_clause {
             type Factory = #factory #ty_generics;
         }
 
         struct #factory #ty_generics (#inner_type, std::marker::PhantomData<(#(#type_args),*)> ) #where_clause;
 
-        impl #impl_generics rtlola_interpreter::input::EventFactory for #factory #ty_generics
+        impl #impl_generics rtlola_io_plugins::inputs::EventFactory for #factory #ty_generics
             #where_clause
         {
             type Record = #name #ty_generics;
-            type Error = rtlola_interpreter::input::EventFactoryError;
+            type Error = rtlola_io_plugins::inputs::EventFactoryError;
             type CreationData = ();
 
             fn try_new(
-                map: std::collections::HashMap<String, rtlola_interpreter::rtlola_frontend::mir::InputReference>,
+                map: std::collections::HashMap<String, rtlola_io_plugins::rtlola_frontend::mir::InputReference>,
                 setup_data: Self::CreationData,
             ) -> Result<(Self, Vec<String>), Self::Error>{
-                rtlola_interpreter::input::ArrayFactory::try_new(map, setup_data).map(|(f, found)| (#factory(f, std::marker::PhantomData::default()), found))
+                rtlola_io_plugins::inputs::ArrayFactory::try_new(map, setup_data).map(|(f, found)| (#factory(f, std::marker::PhantomData::default()), found))
             }
 
-            fn get_event(&self, rec: Self::Record) -> Result<rtlola_interpreter::monitor::Event, Self::Error>{
+            fn get_event(&self, rec: Self::Record) -> Result<rtlola_io_plugins::inputs::Event, Self::Error>{
                 let #name(#(#field_names),*) = rec;
                 self.0.get_event((#(#field_names.try_into()?),*)).map_err(|e| e.into())
             }
@@ -154,8 +154,8 @@ pub(crate) fn expand_unit_struct(input: &DeriveInput) -> TokenStream {
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
 
     quote! {
-        impl #impl_generics rtlola_interpreter::input::AssociatedEventFactory for #name #ty_generics #where_clause {
-            type Factory = rtlola_interpreter::input::EmptyFactory<Self>;
+        impl #impl_generics rtlola_io_plugins::inputs::AssociatedEventFactory for #name #ty_generics #where_clause {
+            type Factory = rtlola_io_plugins::inputs::EmptyFactory<Self>;
         }
     }
 }

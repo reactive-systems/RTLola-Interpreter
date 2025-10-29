@@ -90,6 +90,14 @@ impl Display for Value {
 }
 
 impl Value {
+    /// Returns the given value if it is not None, otherwise return the result from `f`
+    pub fn unwrap_or_else(self, mut f: impl FnMut() -> Value) -> Value {
+        match self {
+            None => f(),
+            other => other,
+        }
+    }
+
     /// Returns the interpreted values of an byte representation, if possible:
     /// # Arguments
     /// * 'source' - A byte slice that holds the value
@@ -150,12 +158,12 @@ impl Value {
     }
 
     /// Decides if a value is of type bool
-    pub(crate) fn is_bool(&self) -> bool {
+    pub fn is_bool(&self) -> bool {
         matches!(self, Bool(_))
     }
 
     /// Returns the boolean value of a 'Bool' value type
-    pub(crate) fn as_bool(&self) -> bool {
+    pub fn as_bool(&self) -> bool {
         if let Bool(b) = *self {
             b
         } else {
@@ -328,7 +336,7 @@ impl Value {
     /// Returns the powered value of a value type, with:
     /// # Arguments:
     /// * 'exp' - The exponent given as a 'Value'
-    pub(crate) fn pow(self, exp: Value) -> Value {
+    pub fn pow(self, exp: Value) -> Value {
         match (self, exp) {
             (Unsigned(v1), Unsigned(v2)) => Unsigned(v1.pow(v2 as u32)),
             (Signed(v1), Signed(v2)) => Signed(v1.pow(v2 as u32)),
@@ -353,6 +361,17 @@ impl ops::BitAnd for Value {
     }
 }
 
+impl ops::BitAndAssign for Value {
+    fn bitand_assign(&mut self, other: Self) {
+        match (self, other) {
+            (Bool(v1), Bool(v2)) => v1.bitand_assign(v2),
+            (Unsigned(u1), Unsigned(u2)) => u1.bitand_assign(u2),
+            (Signed(s1), Signed(s2)) => s1.bitand_assign(s2),
+            (a, b) => panic!("Incompatible types: ({:?},{:?})", a, b),
+        }
+    }
+}
+
 impl ops::BitOr for Value {
     type Output = Value;
 
@@ -361,6 +380,17 @@ impl ops::BitOr for Value {
             (Bool(v1), Bool(v2)) => Bool(v1 || v2),
             (Unsigned(u1), Unsigned(u2)) => Unsigned(u1 | u2),
             (Signed(s1), Signed(s2)) => Signed(s1 | s2),
+            (a, b) => panic!("Incompatible types: ({:?},{:?})", a, b),
+        }
+    }
+}
+
+impl ops::BitOrAssign for Value {
+    fn bitor_assign(&mut self, rhs: Self) {
+        match (self, rhs) {
+            (Bool(v1), Bool(v2)) => v1.bitor_assign(v2),
+            (Unsigned(u1), Unsigned(u2)) => u1.bitor_assign(u2),
+            (Signed(s1), Signed(s2)) => s1.bitor_assign(s2),
             (a, b) => panic!("Incompatible types: ({:?},{:?})", a, b),
         }
     }
@@ -815,7 +845,7 @@ pub enum ValueConvertError {
     /// Could not parse value given as string into type.
     ParseError(Type, String),
     /// The given value is not supported by the interpreter.
-    ValueNotSupported(Box<dyn std::fmt::Debug + Send>),
+    ValueNotSupported(Box<dyn std::fmt::Debug + Send + Sync>),
     /// The given float is NaN.
     FloatIsNan,
     /// Given numerical value did not fit into requested integer size.

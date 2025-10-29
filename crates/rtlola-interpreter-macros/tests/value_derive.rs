@@ -1,6 +1,6 @@
-use rtlola_interpreter::input::InputMap;
-use rtlola_interpreter::Value;
 use rtlola_interpreter_macros::ValueFactory;
+use rtlola_io_plugins::inputs::InputMap;
+use rtlola_io_plugins::value::Value;
 
 #[test]
 fn simple() {
