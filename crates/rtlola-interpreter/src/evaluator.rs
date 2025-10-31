@@ -166,6 +166,7 @@ impl EvaluatorData {
             .iter()
             .map(|w| (w.caller, w.reference))
             .chain(ir.discrete_windows.iter().map(|w| (w.caller, w.reference)))
+            .chain(ir.all_aggregations.iter().map(|w| (w.caller, w.reference)))
             .into_group_map();
 
         let stream_instance_aggregations = ir
@@ -472,7 +473,9 @@ impl Evaluator {
         for (_sr, _origin, win) in extended.aggregated_by.iter().filter(|(_, _, w)| {
             matches!(
                 w,
-                WindowReference::Sliding(_) | WindowReference::Discrete(_)
+                WindowReference::Sliding(_)
+                    | WindowReference::Discrete(_)
+                    | WindowReference::All(_)
             )
         }) {
             self.extend_window(&[], *win, v.clone(), ts);
@@ -671,7 +674,9 @@ impl Evaluator {
         for (_, _origin, win_ref) in stream.aggregated_by.iter().filter(|(_, _, w)| {
             matches!(
                 w,
-                WindowReference::Sliding(_) | WindowReference::Discrete(_)
+                WindowReference::Sliding(_)
+                    | WindowReference::Discrete(_)
+                    | WindowReference::All(_)
             )
         }) {
             let WindowParameterization { kind, global } = self.window_parameterization(*win_ref);
@@ -744,7 +749,9 @@ impl Evaluator {
             for (_, _origin, win_ref) in stream.aggregated_by.iter().filter(|(_, _, w)| {
                 matches!(
                     w,
-                    WindowReference::Sliding(_) | WindowReference::Discrete(_)
+                    WindowReference::Sliding(_)
+                        | WindowReference::Discrete(_)
+                        | WindowReference::All(_)
                 )
             }) {
                 // Self is target of the window
@@ -1033,7 +1040,9 @@ impl Evaluator {
         for (_sr, _origin, win) in extended.aggregated_by.iter().filter(|(_, _, w)| {
             matches!(
                 w,
-                WindowReference::Sliding(_) | WindowReference::Discrete(_)
+                WindowReference::Sliding(_)
+                    | WindowReference::Discrete(_)
+                    | WindowReference::All(_)
             )
         }) {
             self.extend_window(parameter, *win, res.clone(), ts);
@@ -3111,7 +3120,6 @@ mod tests {
             ("max", Value::try_from(25.0), true),
             ("avg", Value::try_from(23.0), true),
             ("integral", Value::try_from(92.0), false),
-            ("last", Value::try_from(25.0), true),
             ("med", Value::try_from(23.0), true),
             ("pctl20", Value::try_from(21.5), true),
         ] {
@@ -3149,7 +3157,6 @@ mod tests {
             ("max", Signed(25), true),
             ("avg", Signed(23), true),
             ("integral", Value::try_from(92.0).unwrap(), false),
-            ("last", Signed(25), true),
             ("med", Signed(23), true),
             ("pctl20", Signed(21), true),
         ] {
@@ -3187,7 +3194,6 @@ mod tests {
             ("max", Unsigned(25), true),
             ("avg", Unsigned(23), true),
             ("integral", Value::try_from(92.0).unwrap(), false),
-            ("last", Unsigned(25), true),
             ("med", Unsigned(23), true),
             ("pctl20", Unsigned(21), true),
         ] {
@@ -4682,6 +4688,79 @@ mod tests {
         assert_eq!(
             eval.peek_value(e_ref, &[], 0).unwrap(),
             Tuple([Signed(7), Signed(1)].into())
+        );
+    }
+
+    #[test]
+    fn all_aggregations() {
+        let (mir, eval, mut time) = setup(
+            "input a:  Int64
+        output c := a.aggregate(over_discrete: all, using: count)
+        output d := a.aggregate(over_discrete: all, using: sum)",
+        );
+
+        let mut eval = eval.into_evaluator();
+        let mut tracer = NoTracer::default();
+
+        let c_ref = mir.unparameterized_outputs[0].as_stream_ref();
+        let d_ref = mir.unparameterized_outputs[1].as_stream_ref();
+
+        eval.eval_event(&[Signed(1)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(2)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(3)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(4)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(7)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(2)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(-4)], time, &mut tracer);
+
+        assert_eq!(eval.peek_value(c_ref, &[], 0).unwrap(), Unsigned(7));
+        assert_eq!(eval.peek_value(d_ref, &[], 0).unwrap(), Signed(15));
+    }
+
+    #[test]
+    #[ignore = "Unclear definition of windows"]
+    fn all_aggregations_parameterized() {
+        let (mir, eval, mut time) = setup(
+            "input a:  Int64
+        output c := a.aggregate(over_discrete: all, using: count)
+        output d(p) 
+            spawn with a
+            eval with a.aggregate(over_discrete: all, using: sum)",
+        );
+
+        let mut eval = eval.into_evaluator();
+        let mut tracer = NoTracer::default();
+
+        let c_ref = mir.unparameterized_outputs[0].as_stream_ref();
+        let d_ref = mir.parameterized_outputs[0].as_stream_ref();
+
+        eval.eval_event(&[Signed(1)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(2)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(1)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(4)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(2)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(2)], time, &mut tracer);
+        time += Duration::from_secs(1);
+        eval.eval_event(&[Signed(-4)], time, &mut tracer);
+
+        assert_eq!(eval.peek_value(c_ref, &[], 0).unwrap(), Unsigned(7));
+        assert_eq!(eval.peek_value(d_ref, &[Signed(1)], 0).unwrap(), Signed(8));
+        assert_eq!(eval.peek_value(d_ref, &[Signed(2)], 0).unwrap(), Signed(7));
+        assert_eq!(eval.peek_value(d_ref, &[Signed(4)], 0).unwrap(), Signed(4));
+        assert_eq!(
+            eval.peek_value(d_ref, &[Signed(-4)], 0).unwrap(),
+            Signed(-4)
         );
     }
 }

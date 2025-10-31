@@ -2,12 +2,12 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use bimap::BiHashMap;
-use either::Either;
 use priority_queue::PriorityQueue;
 use rtlola_frontend::mir::{
-    DiscreteWindow as MirDiscreteWindow, InputReference, MemorizationBound, Origin,
-    OutputReference, PacingType, RtLolaMir, SlidingWindow as MirSlidingWindow, Stream,
-    StreamAccessKind, StreamReference, Type, WindowReference,
+    AllAggregation as MirAllAggregation, DiscreteWindow as MirDiscreteWindow, InputReference,
+    MemorizationBound, Origin, OutputReference, PacingType, RtLolaMir,
+    SlidingWindow as MirSlidingWindow, Stream, StreamAccessKind, StreamReference, Type,
+    WindowReference,
 };
 
 use super::Value;
@@ -171,10 +171,16 @@ impl WindowParameterization {
     }
 }
 
+enum MirWindow {
+    Sliding(MirSlidingWindow),
+    Discrete(MirDiscreteWindow),
+    All(MirAllAggregation),
+}
+
 /// The collection of all sliding windows of a parameterized stream
 pub(crate) struct SlidingWindowCollection {
     windows: HashMap<Vec<Value>, SlidingWindow>,
-    mir_window: Either<MirSlidingWindow, MirDiscreteWindow>,
+    mir_window: MirWindow,
     default_window: SlidingWindow,
     to_be_closed: PriorityQueue<Vec<Value>, Reverse<Time>>,
 }
@@ -184,7 +190,7 @@ impl SlidingWindowCollection {
     pub(crate) fn new_for_sliding(window: &MirSlidingWindow, active: bool) -> Self {
         SlidingWindowCollection {
             windows: HashMap::new(),
-            mir_window: Either::Left(window.clone()),
+            mir_window: MirWindow::Sliding(window.clone()),
             default_window: SlidingWindow::from_sliding(Time::default(), window, active),
             to_be_closed: PriorityQueue::new(),
         }
@@ -194,11 +200,26 @@ impl SlidingWindowCollection {
     pub(crate) fn new_for_discrete(window: &MirDiscreteWindow) -> Self {
         SlidingWindowCollection {
             windows: HashMap::new(),
-            mir_window: Either::Right(window.clone()),
+            mir_window: MirWindow::Discrete(window.clone()),
             default_window: SlidingWindow::from_discrete(
                 window.duration,
                 window.wait,
                 window.op,
+                Time::default(),
+                &window.ty,
+                false,
+            ),
+            to_be_closed: PriorityQueue::new(),
+        }
+    }
+
+    /// Creates a new Collection for all aggregation
+    pub(crate) fn new_for_all(window: &MirAllAggregation) -> Self {
+        SlidingWindowCollection {
+            windows: HashMap::new(),
+            mir_window: MirWindow::All(window.clone()),
+            default_window: SlidingWindow::from_all(
+                window.aggr,
                 Time::default(),
                 &window.ty,
                 false,
@@ -221,10 +242,11 @@ impl SlidingWindowCollection {
         self.to_be_closed.remove(parameters);
         if !self.windows.contains_key(parameters) {
             let window = match &self.mir_window {
-                Either::Left(w) => SlidingWindow::from_sliding(start_time, w, false),
-                Either::Right(w) => {
+                MirWindow::Sliding(w) => SlidingWindow::from_sliding(start_time, w, false),
+                MirWindow::Discrete(w) => {
                     SlidingWindow::from_discrete(w.duration, w.wait, w.op, start_time, &w.ty, false)
                 }
+                MirWindow::All(w) => SlidingWindow::from_all(w.aggr, start_time, &w.ty, false),
             };
             self.windows.insert(parameters.to_vec(), window);
             self.windows.get_mut(parameters)
@@ -256,11 +278,11 @@ impl SlidingWindowCollection {
     pub(crate) fn schedule_deletion(&mut self, parameter: &[Value], ts: Time) {
         debug_assert!(self.windows.contains_key(parameter));
         match &self.mir_window {
-            Either::Left(sw) => {
+            MirWindow::Sliding(sw) => {
                 self.to_be_closed
                     .push(parameter.to_vec(), Reverse(ts + sw.duration));
             }
-            Either::Right(_) => {
+            MirWindow::Discrete(_) | MirWindow::All(_) => {
                 // Todo reevaluate this
                 self.windows.remove(parameter);
             }
@@ -340,7 +362,7 @@ pub(crate) struct TwoLayerSlidingWindowCollection {
     /// The actual windows. First indexed by target id and the caller id
     windows: Vec<Vec<SlidingWindow>>,
     /// The Mir representation of the sliding window
-    mir_window: Either<MirSlidingWindow, MirDiscreteWindow>,
+    mir_window: MirWindow,
     /// A dummy window to get the default value.
     default_window: SlidingWindow,
     /// A queue of sliding windows whos target is already closed which should be closed after their period.
@@ -355,7 +377,7 @@ impl TwoLayerSlidingWindowCollection {
             target_parameters: BiHashMap::new(),
             caller_instances: vec![],
             windows: vec![],
-            mir_window: Either::Left(window.clone()),
+            mir_window: MirWindow::Sliding(window.clone()),
             default_window: SlidingWindow::from_sliding(Time::default(), window, false),
             to_be_closed: PriorityQueue::new(),
         }
@@ -368,7 +390,7 @@ impl TwoLayerSlidingWindowCollection {
             target_parameters: BiHashMap::new(),
             caller_instances: vec![],
             windows: vec![],
-            mir_window: Either::Right(window.clone()),
+            mir_window: MirWindow::Discrete(window.clone()),
             default_window: SlidingWindow::from_discrete(
                 window.duration,
                 window.wait,
@@ -381,10 +403,28 @@ impl TwoLayerSlidingWindowCollection {
         }
     }
 
+    /// Creates a new Collection for all windows
+    pub(crate) fn new_for_all(window: &MirAllAggregation) -> Self {
+        TwoLayerSlidingWindowCollection {
+            caller_parameters: BiHashMap::new(),
+            target_parameters: BiHashMap::new(),
+            caller_instances: vec![],
+            windows: vec![],
+            mir_window: MirWindow::All(window.clone()),
+            default_window: SlidingWindow::from_all(
+                window.aggr,
+                Time::default(),
+                &window.ty,
+                false,
+            ),
+            to_be_closed: PriorityQueue::new(),
+        }
+    }
+
     fn create_window(&self, start_time: Time, active: bool) -> SlidingWindow {
         match &self.mir_window {
-            Either::Left(sw) => SlidingWindow::from_sliding(start_time, sw, active),
-            Either::Right(dw) => SlidingWindow::from_discrete(
+            MirWindow::Sliding(sw) => SlidingWindow::from_sliding(start_time, sw, active),
+            MirWindow::Discrete(dw) => SlidingWindow::from_discrete(
                 dw.duration,
                 dw.wait,
                 dw.op,
@@ -392,6 +432,7 @@ impl TwoLayerSlidingWindowCollection {
                 &dw.ty,
                 active,
             ),
+            MirWindow::All(aw) => SlidingWindow::from_all(aw.aggr, start_time, &aw.ty, active),
         }
     }
 
@@ -442,11 +483,11 @@ impl TwoLayerSlidingWindowCollection {
 
     pub(crate) fn close_target_instance(&mut self, parameter: &[Value], ts: Time) {
         match &self.mir_window {
-            Either::Left(sw) => {
+            MirWindow::Sliding(sw) => {
                 self.to_be_closed
                     .push(parameter.to_vec(), Reverse(ts + sw.duration));
             }
-            Either::Right(_) => {
+            MirWindow::Discrete(_) | MirWindow::All(_) => {
                 self.remove_target_instance(parameter);
             }
         }
@@ -606,6 +647,24 @@ pub(crate) struct GlobalStore {
     /// A typical access looks like this: `both_p_discrete_windows[discrete_window_index_map[window_index]]`
     both_p_discrete_windows: Vec<TwoLayerSlidingWindowCollection>,
 
+    /// Transforms a all window reference into the respective index of the all window vectors ((non-)parametrized).
+    all_window_index_map: Vec<usize>,
+
+    /// Holds the corresponding [WindowParameterization] for a given all window reference.
+    all_window_parameterization: Vec<WindowParameterization>,
+
+    /// Non-parametrized all windows, access the index stored in the all_window_index_map.
+    /// A typical access looks like this: `np_all_windows[all_window_index_map[window_index]]`
+    np_all_windows: Vec<SlidingWindow>,
+
+    /// All windows that are parameterized by caller or target but not both. access the index stored in the all_window_index_map.
+    /// A typical access looks like this: `p_all_windows[all_window_index_map[window_index]]`
+    p_all_windows: Vec<SlidingWindowCollection>,
+
+    /// Windows that are parameterized by caller and target.
+    /// A typical access looks like this: `both_p_all_windows[all_window_index_map[window_index]]`
+    both_p_all_windows: Vec<TwoLayerSlidingWindowCollection>,
+
     /// Instance aggregations indexed directly by their window reference.
     pub(crate) instance_aggregations: Vec<InstanceAggregation>,
 }
@@ -734,6 +793,33 @@ impl GlobalStore {
                 .flatten()
                 .collect();
 
+        //Create All window index map
+        let mut all_window_index_map: Vec<Option<usize>> = vec![None; ir.all_aggregations.len()];
+        let mut all_window_parameterization: Vec<Option<WindowParameterization>> =
+            vec![None; ir.all_aggregations.len()];
+        let mut np_all_windows: Vec<&MirAllAggregation> = vec![];
+        let mut p_all_windows: Vec<&MirAllAggregation> = vec![];
+        let both_p_all_windows: Vec<&MirAllAggregation> = vec![];
+        for window in ir.all_aggregations.iter() {
+            let (idx, kind) =
+                if let StreamReference::Out(OutputReference::Parameterized(_)) = window.target {
+                    p_all_windows.push(window);
+                    (p_all_windows.len() - 1, WindowParameterizationKind::Target)
+                } else {
+                    np_all_windows.push(window);
+                    (np_all_windows.len() - 1, WindowParameterizationKind::None)
+                };
+            all_window_index_map[window.reference.idx()] = Some(idx);
+            // all windows do not depend on start time of the window so they are always regarded as global
+            all_window_parameterization[window.reference.idx()] =
+                Some(WindowParameterization::new(kind, true));
+        }
+        debug_assert!(all_window_index_map.iter().all(Option::is_some));
+        debug_assert!(all_window_parameterization.iter().all(Option::is_some));
+        let all_window_index_map = all_window_index_map.into_iter().flatten().collect();
+        let all_window_parameterization: Vec<WindowParameterization> =
+            all_window_parameterization.into_iter().flatten().collect();
+
         let np_outputs = ir
             .unparameterized_outputs
             .iter()
@@ -793,6 +879,25 @@ impl GlobalStore {
             .iter()
             .map(|w| TwoLayerSlidingWindowCollection::new_for_discrete(w))
             .collect();
+        let np_all_windows = np_all_windows
+            .iter()
+            .map(|w| {
+                SlidingWindow::from_all(
+                    w.aggr,
+                    Time::default(),
+                    &w.ty,
+                    all_window_parameterization[w.reference.idx()].global,
+                )
+            })
+            .collect();
+        let p_all_windows = p_all_windows
+            .iter()
+            .map(|w| SlidingWindowCollection::new_for_all(w))
+            .collect();
+        let both_p_all_windows = both_p_all_windows
+            .iter()
+            .map(|w| TwoLayerSlidingWindowCollection::new_for_all(w))
+            .collect();
 
         let instance_aggregations = ir
             .instance_aggregations
@@ -814,6 +919,11 @@ impl GlobalStore {
             np_discrete_windows,
             p_discrete_windows,
             both_p_discrete_windows,
+            all_window_index_map,
+            all_window_parameterization,
+            np_all_windows,
+            p_all_windows,
+            both_p_all_windows,
             instance_aggregations,
         }
     }
@@ -864,6 +974,7 @@ impl GlobalStore {
             WindowReference::Instance(_) => {
                 unreachable!("Called window function with instance aggregation reference")
             }
+            WindowReference::All(x) => &self.np_all_windows[self.all_window_index_map[x]],
         }
     }
 
@@ -878,6 +989,7 @@ impl GlobalStore {
             WindowReference::Instance(_) => {
                 unreachable!("Called window function with instance aggregation reference")
             }
+            WindowReference::All(x) => &mut self.np_all_windows[self.all_window_index_map[x]],
         }
     }
 
@@ -894,6 +1006,7 @@ impl GlobalStore {
             WindowReference::Instance(_) => {
                 unreachable!("Called window function with instance aggregation reference")
             }
+            WindowReference::All(x) => &mut self.p_all_windows[self.all_window_index_map[x]],
         }
     }
 
@@ -910,6 +1023,7 @@ impl GlobalStore {
             WindowReference::Instance(_) => {
                 unreachable!("Called window function with instance aggregation reference")
             }
+            WindowReference::All(x) => &self.p_all_windows[self.all_window_index_map[x]],
         }
     }
 
@@ -925,6 +1039,7 @@ impl GlobalStore {
             WindowReference::Instance(_) => {
                 unreachable!("Called window function with instance aggregation reference")
             }
+            WindowReference::All(x) => &mut self.both_p_all_windows[self.all_window_index_map[x]],
         }
     }
 
@@ -940,6 +1055,7 @@ impl GlobalStore {
             WindowReference::Instance(_) => {
                 unreachable!("Called window function with instance aggregation reference")
             }
+            WindowReference::All(x) => &self.both_p_all_windows[self.all_window_index_map[x]],
         }
     }
 
@@ -953,6 +1069,7 @@ impl GlobalStore {
             WindowReference::Instance(_) => {
                 unreachable!("Called window function with instance aggregation reference")
             }
+            WindowReference::All(x) => self.all_window_parameterization[x],
         }
     }
 

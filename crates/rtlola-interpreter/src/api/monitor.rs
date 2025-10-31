@@ -365,7 +365,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use rtlola_io_plugins::inputs::{ArrayFactory, VectorFactory};
+    use rtlola_io_plugins::inputs::VectorFactory;
     use rtlola_io_plugins::outputs::{Change, sort_incremental};
     use rtlola_io_plugins::time::RelativeFloat;
     use rtlola_io_plugins::value::Value;

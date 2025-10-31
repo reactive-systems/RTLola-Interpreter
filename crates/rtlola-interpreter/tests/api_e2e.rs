@@ -448,12 +448,9 @@ fn value_from_string(str: &str, ty: &Type) -> Result<Value, Box<dyn Error>> {
         Type::Fixed(_) | Type::UFixed(_) => {
             Value::Decimal(Decimal::from_str(str).map_err(|_| "error parsing fixed-point number")?)
         }
-        Type::Bytes
-        | Type::Tuple(_)
-        | Type::Option(_)
-        | Type::Function { .. }
-        | Type::Vec2
-        | Type::Vec3 => unimplemented!(),
+        Type::Bytes | Type::Tuple(_) | Type::Option(_) | Type::Vec2 | Type::Vec3 => {
+            unimplemented!()
+        }
     })
 }
 

@@ -192,7 +192,8 @@ impl Expr for Expression {
                 match access_kind {
                     StreamAccessKind::Sync => create_access!(lookup_latest_check, target),
                     StreamAccessKind::DiscreteWindow(wref)
-                    | StreamAccessKind::SlidingWindow(wref) => {
+                    | StreamAccessKind::SlidingWindow(wref)
+                    | StreamAccessKind::AllAggregation(wref) => {
                         create_access!(lookup_window, wref)
                     }
                     StreamAccessKind::Hold => create_access!(lookup_latest, target),
