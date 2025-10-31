@@ -146,7 +146,7 @@ impl Value {
                     }
                 }
                 Type::Vec2 | Type::Vec3 => unimplemented!(),
-                Type::Option(_) | Type::Function { args: _, ret: _ } => unreachable!(),
+                Type::Option(_) => unreachable!(),
                 Type::Fixed(_) | Type::UFixed(_) => source
                     .parse::<Decimal>()
                     .map(Decimal)

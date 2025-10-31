@@ -12,6 +12,7 @@ use rtlola_frontend::mir::{
 use rust_decimal::Decimal;
 
 use super::Value;
+use super::all_aggregations::AllAggregationInstance;
 use super::discrete_window::DiscreteWindowInstance;
 use super::window_aggregations::*;
 use crate::Time;
@@ -75,6 +76,13 @@ macro_rules! create_discrete_window_instance {
             inner: Box::new(DiscreteWindowInstance::<$type>::new(
                 $dur, $wait, $ts, $active,
             )),
+        }
+    };
+}
+macro_rules! create_all_window_instance {
+    ($type: ty, $ts: ident, $active: ident) => {
+        Self {
+            inner: Box::new(AllAggregationInstance::<$type>::new($ts, $active)),
         }
     };
 }
@@ -399,6 +407,127 @@ impl SlidingWindow {
             }
             (WinOp::Covariance, Type::Fixed(_) | Type::UFixed(_)) => {
                 create_discrete_window_instance!(CovIv<WindowDecimal>, size, wait, ts, active)
+            }
+            (WinOp::Product, _) => unimplemented!("product not implemented"),
+            (WinOp::Last, _) => unimplemented!(),
+            (WinOp::Variance, _) => unimplemented!(),
+            (WinOp::Covariance, _) => unimplemented!(),
+            (WinOp::StandardDeviation, _) => unimplemented!(),
+            (WinOp::NthPercentile(_), _) => unimplemented!(),
+        }
+    }
+
+    pub(crate) fn from_all(op: WinOp, ts: Time, ty: &Type, active: bool) -> SlidingWindow {
+        match (op, ty) {
+            (WinOp::Count, _) => create_all_window_instance!(CountIv, ts, active),
+            (WinOp::Min, Type::UInt(_)) => {
+                create_all_window_instance!(MinIv<WindowUnsigned>, ts, active)
+            }
+            (WinOp::Min, Type::Int(_)) => {
+                create_all_window_instance!(MinIv<WindowSigned>, ts, active)
+            }
+            (WinOp::Min, Type::Float(_)) => {
+                create_all_window_instance!(MinIv<WindowFloat>, ts, active)
+            }
+            (WinOp::Min, Type::Fixed(_) | Type::UFixed(_)) => {
+                create_all_window_instance!(MinIv<WindowDecimal>, ts, active)
+            }
+            (WinOp::Max, Type::UInt(_)) => {
+                create_all_window_instance!(MaxIv<WindowUnsigned>, ts, active)
+            }
+            (WinOp::Max, Type::Int(_)) => {
+                create_all_window_instance!(MaxIv<WindowSigned>, ts, active)
+            }
+            (WinOp::Max, Type::Float(_)) => {
+                create_all_window_instance!(MaxIv<WindowFloat>, ts, active)
+            }
+            (WinOp::Max, Type::Fixed(_) | Type::UFixed(_)) => {
+                create_all_window_instance!(MaxIv<WindowDecimal>, ts, active)
+            }
+            (WinOp::Sum, Type::UInt(_)) => {
+                create_all_window_instance!(SumIv<WindowUnsigned>, ts, active)
+            }
+            (WinOp::Sum, Type::Int(_)) => {
+                create_all_window_instance!(SumIv<WindowSigned>, ts, active)
+            }
+            (WinOp::Sum, Type::Float(_)) => {
+                create_all_window_instance!(SumIv<WindowFloat>, ts, active)
+            }
+            (WinOp::Sum, Type::Fixed(_) | Type::UFixed(_)) => {
+                create_all_window_instance!(SumIv<WindowDecimal>, ts, active)
+            }
+            (WinOp::Sum, Type::Bool) => {
+                create_all_window_instance!(SumIv<WindowBool>, ts, active)
+            }
+            (WinOp::Average, Type::UInt(_)) => {
+                create_all_window_instance!(AvgIv<WindowUnsigned>, ts, active)
+            }
+            (WinOp::Average, Type::Int(_)) => {
+                create_all_window_instance!(AvgIv<WindowSigned>, ts, active)
+            }
+            (WinOp::Average, Type::Float(_)) => {
+                create_all_window_instance!(AvgIv<WindowFloat>, ts, active)
+            }
+            (WinOp::Average, Type::Fixed(_) | Type::UFixed(_)) => {
+                create_all_window_instance!(AvgIv<WindowDecimal>, ts, active)
+            }
+            (WinOp::Integral, Type::Float(_))
+            | (WinOp::Integral, Type::Int(_))
+            | (WinOp::Integral, Type::UInt(_)) => {
+                create_all_window_instance!(IntegralIv<WindowFloat>, ts, active)
+            }
+            (WinOp::Integral, Type::Fixed(_) | Type::UFixed(_)) => {
+                create_all_window_instance!(IntegralIv<WindowDecimal>, ts, active)
+            }
+            (WinOp::Conjunction, Type::Bool) => {
+                create_all_window_instance!(ConjIv, ts, active)
+            }
+            (WinOp::Disjunction, Type::Bool) => {
+                create_all_window_instance!(DisjIv, ts, active)
+            }
+            (_, Type::Option(t)) => Self::from_all(op, ts, t, active),
+            (WinOp::Conjunction, _) | (WinOp::Disjunction, _) => {
+                panic!("conjunction and disjunction only defined on bool")
+            }
+            (WinOp::ArgMax | WinOp::ArgMin, _) => {
+                panic!("argmin and argmax only supported for instance aggregations")
+            }
+            (WinOp::Min, _)
+            | (WinOp::Max, _)
+            | (WinOp::Sum, _)
+            | (WinOp::Average, _)
+            | (WinOp::Integral, _) => {
+                panic!("arithmetic operation only defined on atomic numerics")
+            }
+            (WinOp::Last, Type::Int(_)) => {
+                create_all_window_instance!(LastIv<WindowSigned>, ts, active)
+            }
+            (WinOp::Last, Type::UInt(_)) => {
+                create_all_window_instance!(LastIv<WindowUnsigned>, ts, active)
+            }
+            (WinOp::Last, Type::Float(_)) => {
+                create_all_window_instance!(LastIv<WindowFloat>, ts, active)
+            }
+            (WinOp::Last, Type::Fixed(_) | Type::UFixed(_)) => {
+                create_all_window_instance!(LastIv<WindowDecimal>, ts, active)
+            }
+            (WinOp::Variance, Type::Float(_)) => {
+                create_all_window_instance!(VarianceIv<WindowFloat>, ts, active)
+            }
+            (WinOp::Variance, Type::Fixed(_) | Type::UFixed(_)) => {
+                create_all_window_instance!(VarianceIv<WindowDecimal>, ts, active)
+            }
+            (WinOp::StandardDeviation, Type::Float(_)) => {
+                create_all_window_instance!(SdIv<WindowFloat>, ts, active)
+            }
+            (WinOp::StandardDeviation, Type::Fixed(_) | Type::UFixed(_)) => {
+                create_all_window_instance!(SdIv<WindowDecimal>, ts, active)
+            }
+            (WinOp::Covariance, Type::Float(_)) => {
+                create_all_window_instance!(CovIv<WindowFloat>, ts, active)
+            }
+            (WinOp::Covariance, Type::Fixed(_) | Type::UFixed(_)) => {
+                create_all_window_instance!(CovIv<WindowDecimal>, ts, active)
             }
             (WinOp::Product, _) => unimplemented!("product not implemented"),
             (WinOp::Last, _) => unimplemented!(),

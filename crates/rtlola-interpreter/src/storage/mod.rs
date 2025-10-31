@@ -5,6 +5,7 @@ pub(crate) use self::stores::{
 pub(crate) use self::window::SlidingWindow;
 pub use rtlola_io_plugins::value::Value;
 
+mod all_aggregations;
 mod discrete_window;
 mod instance_aggregations;
 mod stores;

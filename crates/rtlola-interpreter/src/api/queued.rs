@@ -565,7 +565,6 @@ where
                 // Deadlines always in the future, if not, i.e. the max evaluates to 0 we should output a warning as the monitor is falling behind its schedule...
                 let now = self.source_time.convert_from(());
                 let wait_time = if due <= now {
-                    // eprintln!("Monitor is falling behind schedule by: {}s", (now - due).as_secs_f64());
                     Duration::ZERO
                 } else {
                     due - now
@@ -605,7 +604,6 @@ where
                     let mut tracer = Verdict::Tracer::default();
                     tracer.eval_start();
                     let due = next_deadline.expect("timeout to only happen for a deadline.");
-                    //println!("Deadline at: {:?} evaluated at: {:?}", self.current_time, self.source_time.convert_from(()));
 
                     let deadline = self.schedule_manager.get_next_deadline(due);
                     self.evaluator

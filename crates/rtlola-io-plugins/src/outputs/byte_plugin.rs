@@ -5,7 +5,7 @@ use std::marker::PhantomData;
 use serde::Serialize;
 
 use crate::outputs::factory::VerdictFactory;
-use crate::outputs::{RawVerdict, VerdictRepresentation};
+use crate::outputs::VerdictRepresentation;
 use crate::time::OutputTimeRepresentation;
 
 use super::VerdictsSink;
