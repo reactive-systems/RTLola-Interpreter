@@ -17,6 +17,7 @@ use std::convert::Infallible;
 use std::error::Error;
 use std::io::Write;
 use std::marker::PhantomData;
+use std::ops::Deref;
 
 use itertools::Itertools;
 use rtlola_frontend::mir::{InputReference, OutputReference, StreamReference, TriggerReference};
@@ -79,7 +80,7 @@ impl VerdictRepresentation for Total {
 impl VerdictRepresentation for Incremental {
     type Tracer = NoTracer;
     fn is_empty(&self) -> bool {
-        Vec::is_empty(self)
+        self.0.is_empty()
     }
 }
 
@@ -198,7 +199,36 @@ impl Display for Change {
 /**
     Represents the changes of the monitor state. Each element represents a set of [Change]s of a specific output stream.
 */
-pub type Incremental = Vec<(OutputReference, Vec<Change>)>;
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+pub struct Incremental(pub Vec<(OutputReference, Vec<Change>)>);
+
+impl Deref for Incremental {
+    type Target = Vec<(OutputReference, Vec<Change>)>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl Incremental {
+    /// Returns the output vector with sorted output references
+    pub fn sorted(&self) -> Vec<(OutputReference, Vec<&Change>)> {
+        self.0
+            .iter()
+            .sorted_by(|lhs, rhs| lhs.0.cmp(&rhs.0))
+            .map(|(i, v)| (*i, v.iter().sorted().collect::<Vec<_>>()))
+            .collect::<Vec<_>>()
+    }
+}
+
+impl PartialEq for Incremental {
+    fn eq(&self, other: &Self) -> bool {
+        self.sorted() == other.sorted()
+    }
+}
+
+impl Eq for Incremental {}
 
 /**
 Represents the changes of the monitor state divided into inputs, outputs and trigger.
@@ -225,6 +255,8 @@ impl PartialEq for TotalIncremental {
             && self.sorted_outputs() == other.sorted_outputs()
     }
 }
+
+impl Eq for TotalIncremental {}
 
 impl TotalIncremental {
     /// Returns the input vector with sorted inputreferences
@@ -263,14 +295,6 @@ impl Total {
     }
 }
 
-/// Sorts the instances in the verdict
-pub fn sort_incremental(mut res: Incremental) -> Incremental {
-    res.iter_mut().for_each(|(_, changes)| changes.sort());
-    res
-}
-
-impl Eq for TotalIncremental {}
-
 /**
     Represents a snapshot of the monitor state containing the current value of each output and input stream.
 */
@@ -308,6 +332,20 @@ pub struct Verdicts<V, VerdictTime: OutputTimeRepresentation> {
     pub event: V,
     /// The time of the event.
     pub ts: VerdictTime::InnerTime,
+}
+
+impl<V: Eq, VerdictTime: OutputTimeRepresentation> PartialEq for Verdicts<V, VerdictTime>
+where
+    VerdictTime::InnerTime: Eq,
+{
+    fn eq(&self, other: &Self) -> bool {
+        self.timed == other.timed && self.event == other.event && self.ts == other.ts
+    }
+}
+
+impl<V: Eq, VerdictTime: OutputTimeRepresentation> Eq for Verdicts<V, VerdictTime> where
+    VerdictTime::InnerTime: Eq
+{
 }
 
 /// Struct for a generic factory returning the monitor output
