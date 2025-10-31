@@ -754,7 +754,7 @@ mod tests {
     use crate::{ConfigBuilder, QueuedMonitor, Value};
     use rtlola_io_plugins::inputs::VectorFactory;
     use rtlola_io_plugins::outputs::{
-        Change, Incremental, Total, TotalIncremental, VerdictRepresentation, sort_incremental,
+        Change, Incremental, Total, TotalIncremental, VerdictRepresentation,
     };
     use rtlola_io_plugins::time::RelativeFloat;
 
@@ -960,7 +960,10 @@ mod tests {
             monitor.ir.parameterized_outputs[0].reference
         );
 
-        assert_eq!(sort_incremental(res.verdict)[0].1, expected);
+        assert_eq!(
+            res.verdict.sorted()[0].1,
+            expected.iter().collect::<Vec<_>>()
+        );
     }
 
     #[test]

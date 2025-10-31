@@ -165,7 +165,7 @@ impl<'a> From<RawVerdict<'a>> for TotalIncremental {
 
 impl<'a> From<RawVerdict<'a>> for Incremental {
     fn from(data: RawVerdict) -> Self {
-        data.eval.peek_fresh_outputs()
+        Incremental(data.eval.peek_fresh_outputs())
     }
 }
 
@@ -366,7 +366,7 @@ where
 #[cfg(test)]
 mod tests {
     use rtlola_io_plugins::inputs::VectorFactory;
-    use rtlola_io_plugins::outputs::{Change, sort_incremental};
+    use rtlola_io_plugins::outputs::Change;
     use rtlola_io_plugins::time::RelativeFloat;
     use rtlola_io_plugins::value::Value;
     use std::convert::Infallible;
@@ -548,6 +548,6 @@ mod tests {
             monitor.ir.parameterized_outputs[0].reference
         );
 
-        assert_eq!(sort_incremental(res.event)[0].1, expected);
+        assert_eq!(res.event.sorted()[0].1, expected.iter().collect::<Vec<_>>());
     }
 }
