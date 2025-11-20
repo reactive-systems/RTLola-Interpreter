@@ -129,7 +129,7 @@ impl Value {
                         })
                     }
                 }
-                Type::Float(_) => source
+                Type::Float(_) | Type::Probability => source
                     .parse::<f64>()
                     .map_err(|_| ValueConvertError::ParseError(ty.clone(), source.to_string()))
                     .and_then(Value::try_from),

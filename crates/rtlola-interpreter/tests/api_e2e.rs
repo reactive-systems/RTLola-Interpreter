@@ -443,7 +443,7 @@ fn value_from_string(str: &str, ty: &Type) -> Result<Value, Box<dyn Error>> {
         Type::Bool => Value::Bool(bool::from_str(str)?),
         Type::Int(_) => Value::Signed(i64::from_str(str)?),
         Type::UInt(_) => Value::Unsigned(u64::from_str(str)?),
-        Type::Float(_) => Value::Float(NotNan::new(f64::from_str(str)?)?),
+        Type::Float(_) | Type::Probability => Value::Float(NotNan::new(f64::from_str(str)?)?),
         Type::String => Value::Str(str.into()),
         Type::Fixed(_) | Type::UFixed(_) => {
             Value::Decimal(Decimal::from_str(str).map_err(|_| "error parsing fixed-point number")?)

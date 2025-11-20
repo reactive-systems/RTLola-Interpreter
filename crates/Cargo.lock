@@ -1029,7 +1029,6 @@ dependencies = [
  "num-bigint 0.4.6",
  "num-integer",
  "num-traits",
- "serde",
 ]
 
 [[package]]
@@ -1471,7 +1470,7 @@ dependencies = [
 [[package]]
 name = "rtlola-frontend"
 version = "0.8.1"
-source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=development#05ced8ae620a3bd3c39f4c2032ffd2e8a255aa40"
+source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=probability_type#aff5776b1ae7960ccc3be1bc8fefb75b14bd787e"
 dependencies = [
  "dot",
  "itertools 0.10.5",
@@ -1491,12 +1490,12 @@ dependencies = [
 [[package]]
 name = "rtlola-hir"
 version = "0.6.1"
-source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=development#05ced8ae620a3bd3c39f4c2032ffd2e8a255aa40"
+source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=probability_type#aff5776b1ae7960ccc3be1bc8fefb75b14bd787e"
 dependencies = [
  "itertools 0.10.5",
  "lazy_static",
  "num 0.3.1",
- "num-rational 0.4.2",
+ "num-rational 0.3.2",
  "petgraph",
  "rtlola-macros",
  "rtlola-parser",
@@ -1586,7 +1585,7 @@ dependencies = [
 [[package]]
 name = "rtlola-macros"
 version = "0.1.2"
-source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=development#05ced8ae620a3bd3c39f4c2032ffd2e8a255aa40"
+source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=probability_type#aff5776b1ae7960ccc3be1bc8fefb75b14bd787e"
 dependencies = [
  "quote",
  "syn 1.0.109",
@@ -1595,12 +1594,12 @@ dependencies = [
 [[package]]
 name = "rtlola-parser"
 version = "0.4.0"
-source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=development#05ced8ae620a3bd3c39f4c2032ffd2e8a255aa40"
+source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=probability_type#aff5776b1ae7960ccc3be1bc8fefb75b14bd787e"
 dependencies = [
  "itertools 0.13.0",
  "lazy_static",
  "num 0.3.1",
- "num-rational 0.4.2",
+ "num-rational 0.3.2",
  "pest",
  "pest_derive",
  "rtlola-reporting",
@@ -1612,7 +1611,7 @@ dependencies = [
 [[package]]
 name = "rtlola-reporting"
 version = "0.3.1"
-source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=development#05ced8ae620a3bd3c39f4c2032ffd2e8a255aa40"
+source = "git+ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git?branch=probability_type#aff5776b1ae7960ccc3be1bc8fefb75b14bd787e"
 dependencies = [
  "codespan-reporting",
  "pest",

@@ -85,6 +85,9 @@ impl From<&mir::InstanceAggregation> for InstanceAggregation {
                     }
                     _ => unreachable!(),
                 },
+                InstanceOperation::TrueRatio
+                | InstanceOperation::ConditionalProbability
+                | InstanceOperation::ConditionalProbabilityWithPrior => unimplemented!(),
             },
             InstanceSelection::All => match value.aggr {
                 InstanceOperation::Count => {
@@ -149,6 +152,9 @@ impl From<&mir::InstanceAggregation> for InstanceAggregation {
                     }
                     _ => unreachable!(),
                 },
+                InstanceOperation::TrueRatio
+                | InstanceOperation::ConditionalProbability
+                | InstanceOperation::ConditionalProbabilityWithPrior => unimplemented!(),
             },
             InstanceSelection::FilteredFresh {
                 parameters: _,
@@ -238,6 +244,9 @@ impl From<&mir::InstanceAggregation> for InstanceAggregation {
                     }),
                     _ => unreachable!(),
                 },
+                InstanceOperation::TrueRatio
+                | InstanceOperation::ConditionalProbability
+                | InstanceOperation::ConditionalProbabilityWithPrior => unimplemented!(),
             },
             InstanceSelection::FilteredAll {
                 parameters: _,
@@ -327,6 +336,9 @@ impl From<&mir::InstanceAggregation> for InstanceAggregation {
                     }),
                     _ => unreachable!(),
                 },
+                InstanceOperation::TrueRatio
+                | InstanceOperation::ConditionalProbability
+                | InstanceOperation::ConditionalProbabilityWithPrior => unimplemented!(),
             },
         };
         InstanceAggregation {

@@ -246,6 +246,12 @@ impl SlidingWindow {
             (WinOp::Covariance, _) => unimplemented!(),
             (WinOp::StandardDeviation, _) => unimplemented!(),
             (WinOp::NthPercentile(_), _) => unimplemented!(),
+            (
+                WinOp::TrueRatio
+                | WinOp::ConditionalProbability
+                | WinOp::ConditionalProbabilityWithPrior,
+                _,
+            ) => unimplemented!(),
         }
     }
 
@@ -414,6 +420,12 @@ impl SlidingWindow {
             (WinOp::Covariance, _) => unimplemented!(),
             (WinOp::StandardDeviation, _) => unimplemented!(),
             (WinOp::NthPercentile(_), _) => unimplemented!(),
+            (
+                WinOp::TrueRatio
+                | WinOp::ConditionalProbability
+                | WinOp::ConditionalProbabilityWithPrior,
+                _,
+            ) => unimplemented!(),
         }
     }
 
@@ -535,6 +547,12 @@ impl SlidingWindow {
             (WinOp::Covariance, _) => unimplemented!(),
             (WinOp::StandardDeviation, _) => unimplemented!(),
             (WinOp::NthPercentile(_), _) => unimplemented!(),
+            (
+                WinOp::TrueRatio
+                | WinOp::ConditionalProbability
+                | WinOp::ConditionalProbabilityWithPrior,
+                _,
+            ) => unimplemented!(),
         }
     }
 
