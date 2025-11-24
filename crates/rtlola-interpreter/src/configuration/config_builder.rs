@@ -245,7 +245,7 @@ impl<Mode: ExecutionMode, OutputTime: OutputTimeRepresentation>
     /// Use the predefined [ArrayFactory] method to provide inputs to the API.
     pub fn with_array_events<
         const N: usize,
-        I: Error + Send + 'static,
+        I: Error + Send + Sync + 'static,
         E: TryInto<[Value; N], Error = I> + CondSerialize + CondDeserialize + Send,
     >(
         self,
@@ -269,7 +269,7 @@ impl<Mode: ExecutionMode, OutputTime: OutputTimeRepresentation>
 
     /// Use the predefined [VectorFactory] method to provide inputs to the API.
     pub fn with_vector_events<
-        I: Error + Send + 'static,
+        I: Error + Send + Sync + 'static,
         E: TryInto<Vec<Value>, Error = I> + CondSerialize + CondDeserialize + Send,
     >(
         self,
