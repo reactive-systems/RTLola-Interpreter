@@ -239,6 +239,8 @@ fn json_value(value: &Value) -> JsonValue {
         Value::Tuple(tup) => tup.iter().map(json_value).collect::<JsonValue>(),
         Value::Str(s) => s.to_string().into(),
         Value::Bytes(s) => s.iter().copied().collect::<JsonValue>(),
+        Value::Duration(s) => todo!(),
+        Value::Time(s) => todo!(),
     }
 }
 

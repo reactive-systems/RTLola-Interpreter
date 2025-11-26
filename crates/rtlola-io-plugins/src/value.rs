@@ -3,7 +3,9 @@ use std::error::Error;
 use std::fmt::{Display, Formatter};
 use std::ops;
 use std::ops::{AddAssign, DivAssign, MulAssign, RemAssign, SubAssign};
+use std::time::SystemTime;
 
+use humantime::{format_rfc3339, parse_rfc3339_weak};
 use num::ToPrimitive;
 use num_traits::Pow;
 use ordered_float::NotNan;
@@ -59,6 +61,8 @@ pub enum Value {
     A signed fixed-point number
     */
     Decimal(Decimal),
+    Duration(std::time::Duration),
+    Time(SystemTime),
 }
 
 impl Display for Value {
@@ -85,6 +89,8 @@ impl Display for Value {
                 write!(f, "{}", hex)
             }
             Decimal(i) => write!(f, "{i}"),
+            Duration(duration) => write!(f, "{}s", duration.as_secs_f64()),
+            Time(time) => write!(f, "{}", format_rfc3339(*time)),
         }
     }
 }
@@ -150,6 +156,14 @@ impl Value {
                 Type::Fixed(_) | Type::UFixed(_) => source
                     .parse::<Decimal>()
                     .map(Decimal)
+                    .map_err(|_| ValueConvertError::ParseError(ty.clone(), source.to_string())),
+                Type::Time => parse_rfc3339_weak(source)
+                    .map(Time)
+                    .map_err(|_| ValueConvertError::ParseError(ty.clone(), source.to_string())),
+                Type::Duration => source
+                    .parse::<f64>()
+                    .map(std::time::Duration::from_secs_f64)
+                    .map(Duration)
                     .map_err(|_| ValueConvertError::ParseError(ty.clone(), source.to_string())),
             }
         } else {
@@ -485,6 +499,30 @@ impl From<bool> for Value {
     }
 }
 
+impl TryFrom<Value> for std::time::Duration {
+    type Error = ValueConvertError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let Duration(d) = value {
+            Ok(d)
+        } else {
+            Err(ValueConvertError::TypeMismatch(value))
+        }
+    }
+}
+
+impl TryFrom<Value> for SystemTime {
+    type Error = ValueConvertError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let Time(d) = value {
+            Ok(d)
+        } else {
+            Err(ValueConvertError::TypeMismatch(value))
+        }
+    }
+}
+
 impl TryFrom<Value> for bool {
     type Error = ValueConvertError;
 
@@ -674,11 +712,12 @@ impl TryFrom<Value> for f64 {
     type Error = ValueConvertError;
 
     fn try_from(value: Value) -> Result<Self, Self::Error> {
-        if let Float(v) = value {
-            Ok(v.into_inner())
-        } else {
-            Err(ValueConvertError::TypeMismatch(value))
-        }
+        Ok(match value {
+            Unsigned(i) => i as f64,
+            Signed(i) => i as f64,
+            Float(f) => f.into_inner(),
+            _ => return Err(ValueConvertError::TypeMismatch(value)),
+        })
     }
 }
 
@@ -695,11 +734,12 @@ impl TryFrom<Value> for f32 {
     type Error = ValueConvertError;
 
     fn try_from(value: Value) -> Result<Self, Self::Error> {
-        if let Float(f) = value {
-            Ok(f.into_inner() as f32)
-        } else {
-            Err(ValueConvertError::TypeMismatch(value))
-        }
+        Ok(match value {
+            Unsigned(i) => i as f32,
+            Signed(i) => i as f32,
+            Float(f) => f.into_inner() as f32,
+            _ => return Err(ValueConvertError::TypeMismatch(value)),
+        })
     }
 }
 
