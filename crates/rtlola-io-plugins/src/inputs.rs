@@ -101,7 +101,7 @@ pub trait InputMap: Send {
     /// Arbitrary type of the data provided at creation time to help initializing the input method.
     type CreationData: Clone + Send;
     /// The error returned if anything goes wrong.
-    type Error: Into<EventFactoryError> + Send + 'static;
+    type Error: Into<EventFactoryError> + Send + Sync + 'static;
     /// Given the name of an input this function returns a function that given self returns the value for that input.
     fn func_for_input(
         name: &str,
@@ -118,7 +118,7 @@ pub trait AssociatedEventFactory {
 // ######## Implementation ######################
 
 /// A function Type that projects a reference to `From` to a `Value`
-pub type ValueGetter<From, E> = Box<dyn (Fn(&From) -> Result<Value, E>)>;
+pub type ValueGetter<From, E> = Box<dyn Fn(&From) -> Result<Value, E>>;
 
 #[derive(Debug)]
 /// A generic Error to be used by [EventFactory]s
@@ -132,7 +132,7 @@ pub enum EventFactoryError {
     /// The variant of the enum identified by the string was ignored when deriving the Input, yet it was received as an input.
     VariantIgnored(String),
     /// An unknown error occurred
-    Other(Box<dyn Error + Send + 'static>),
+    Other(Box<dyn Error + Send + Sync + 'static>),
 }
 impl Display for EventFactoryError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
@@ -282,18 +282,18 @@ impl<Inner: InputMap> EventFactory for MappedFactory<Inner> {
 
 #[derive(Debug, Clone, Copy)]
 /// An error type for the [ArrayFactory]
-pub struct ArrayFactoryError<I: Error + Send + 'static>(I);
-impl<I: Error + Send + 'static> Display for ArrayFactoryError<I> {
+pub struct ArrayFactoryError<I: Error + Send + Sync + 'static>(I);
+impl<I: Error + Send + Sync + 'static> Display for ArrayFactoryError<I> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         <I as Display>::fmt(&self.0, f)
     }
 }
-impl<I: Error + Send + 'static> Error for ArrayFactoryError<I> {
+impl<I: Error + Send + Sync + 'static> Error for ArrayFactoryError<I> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(&self.0)
     }
 }
-impl<I: Error + Send + 'static> From<ArrayFactoryError<I>> for EventFactoryError {
+impl<I: Error + Send + Sync + 'static> From<ArrayFactoryError<I>> for EventFactoryError {
     fn from(value: ArrayFactoryError<I>) -> Self {
         Self::Other(Box::new(value.0))
     }
@@ -304,7 +304,7 @@ impl<I: Error + Send + 'static> From<ArrayFactoryError<I>> for EventFactoryError
 #[derive(Debug, Clone)]
 pub struct ArrayFactory<
     const N: usize,
-    I: Error + Send + 'static,
+    I: Error + Send + Sync + 'static,
     E: TryInto<[Value; N], Error = I>,
 > {
     num_inputs: usize,
@@ -313,7 +313,7 @@ pub struct ArrayFactory<
 
 impl<
         const N: usize,
-        I: Error + Send + 'static,
+        I: Error + Send + Sync + 'static,
         E: TryInto<[Value; N], Error = I> + Send + CondSerialize + CondDeserialize,
     > EventFactory for ArrayFactory<N, I, E>
 {
@@ -352,7 +352,7 @@ impl<
 
 #[derive(Debug, Clone, Copy)]
 /// An error type for the [VectorFactory]
-pub enum VectorFactoryError<I: Error + Send + 'static> {
+pub enum VectorFactoryError<I: Error + Send + Sync + 'static> {
     /// Error while creating the Vector in the [VectorFactory]
     Inner(I),
     /// Size of the generated ``Vec<Value>`` is different from the specified size while creating the [VectorFactory]
@@ -363,7 +363,7 @@ pub enum VectorFactoryError<I: Error + Send + 'static> {
         got: usize,
     },
 }
-impl<I: Error + Send + 'static> Display for VectorFactoryError<I> {
+impl<I: Error + Send + Sync + 'static> Display for VectorFactoryError<I> {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
             VectorFactoryError::Inner(inner) => <I as Display>::fmt(inner, f),
@@ -373,7 +373,7 @@ impl<I: Error + Send + 'static> Display for VectorFactoryError<I> {
         }
     }
 }
-impl<I: Error + Send + 'static> Error for VectorFactoryError<I> {
+impl<I: Error + Send + Sync + 'static> Error for VectorFactoryError<I> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             VectorFactoryError::Inner(i) => Some(i),
@@ -381,7 +381,7 @@ impl<I: Error + Send + 'static> Error for VectorFactoryError<I> {
         }
     }
 }
-impl<I: Error + Send + 'static> From<VectorFactoryError<I>> for EventFactoryError {
+impl<I: Error + Send + Sync + 'static> From<VectorFactoryError<I>> for EventFactoryError {
     fn from(value: VectorFactoryError<I>) -> Self {
         Self::Other(Box::new(value))
     }
@@ -403,7 +403,7 @@ pub struct VectorFactory<
 }
 
 impl<
-        I: Error + Send + 'static,
+        I: Error + Send + Sync + 'static,
         E: TryInto<Vec<Value>, Error = I> + Send + CondSerialize + CondDeserialize,
     > EventFactory for VectorFactory<I, E>
 {

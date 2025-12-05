@@ -213,7 +213,7 @@ impl InputMap for CsvRecord {
     fn func_for_input(
         name: &str,
         data: Self::CreationData,
-    ) -> Result<Box<dyn (Fn(&Self) -> Result<Value, Self::Error>)>, Self::Error> {
+    ) -> Result<Box<dyn Fn(&Self) -> Result<Value, Self::Error>>, Self::Error> {
         let (ty, idx) = data
             .get(name)
             .map(|(t, i)| (t.clone(), *i))
@@ -448,7 +448,13 @@ fn value_from_string(str: &str, ty: &Type) -> Result<Value, Box<dyn Error>> {
         Type::Fixed(_) | Type::UFixed(_) => {
             Value::Decimal(Decimal::from_str(str).map_err(|_| "error parsing fixed-point number")?)
         }
-        Type::Bytes | Type::Tuple(_) | Type::Option(_) | Type::Vec2 | Type::Vec3 => {
+        Type::Bytes
+        | Type::Tuple(_)
+        | Type::Option(_)
+        | Type::Vec2
+        | Type::Vec3
+        | Type::Time
+        | Type::Duration => {
             unimplemented!()
         }
     })

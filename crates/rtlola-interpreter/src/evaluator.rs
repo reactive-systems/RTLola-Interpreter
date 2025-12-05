@@ -1392,6 +1392,7 @@ mod tests {
     use ordered_float::{Float, NotNan};
     use rtlola_frontend::ParserConfig;
 
+    use super::Time as MonitorTime;
     use super::*;
     use crate::schedule::dynamic_schedule::*;
     use rtlola_frontend::mir::Stream;
@@ -1411,9 +1412,9 @@ mod tests {
         (ir, eval, now)
     }
 
-    fn setup_time(spec: &str) -> (RtLolaMir, EvaluatorData, Time) {
+    fn setup_time(spec: &str) -> (RtLolaMir, EvaluatorData, MonitorTime) {
         let (ir, eval, _) = setup(spec);
-        (ir, eval, Time::default())
+        (ir, eval, MonitorTime::default())
     }
 
     macro_rules! assert_float_eq {
