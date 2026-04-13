@@ -112,7 +112,9 @@ impl InputMap for CsvRecord {
         name: &str,
         data: Self::CreationData,
     ) -> Result<ValueGetter<Self, Self::Error>, Self::Error> {
-        let col_idx = data.name2col[name];
+        let Some(&col_idx) = data.name2col.get(name) else {
+            return Ok(Box::new(move |_| Ok(Value::None)));
+        };
         let ty = data.name2type[name].clone();
         let name = name.to_string();
 
@@ -135,17 +137,14 @@ impl CsvColumnMapping {
     ) -> Result<CsvColumnMapping, Box<dyn Error>> {
         let name2col = inputs
             .iter()
-            .map(|i| {
+            .flat_map(|i| {
                 if let Some(pos) = header.iter().position(|entry| entry == i.name) {
-                    Ok((i.name.clone(), pos))
+                    Some((i.name.clone(), pos))
                 } else {
-                    Err(format!(
-                        "error: CSV header does not contain an entry for stream `{}`.",
-                        &i.name
-                    ))
+                    None
                 }
             })
-            .collect::<Result<HashMap<String, usize>, String>>()?;
+            .collect::<HashMap<String, usize>>();
 
         let name2type: HashMap<String, Type> = inputs
             .iter()

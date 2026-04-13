@@ -7,7 +7,7 @@ use std::ops::{AddAssign, DivAssign, MulAssign, RemAssign, SubAssign};
 use num::ToPrimitive;
 use num_traits::Pow;
 use ordered_float::NotNan;
-use rtlola_frontend::mir::Type;
+use rtlola_frontend::mir::{QueryStatus, Type};
 use rust_decimal::Decimal;
 use seq_macro::seq;
 #[cfg(feature = "serde")]
@@ -59,6 +59,7 @@ pub enum Value {
     A signed fixed-point number
     */
     Decimal(Decimal),
+    QueryStatus(QueryStatus),
 }
 
 impl Display for Value {
@@ -85,6 +86,7 @@ impl Display for Value {
                 write!(f, "{}", hex)
             }
             Decimal(i) => write!(f, "{i}"),
+            QueryStatus(s) => write!(f, "QueryStatus::{s}"),
         }
     }
 }
@@ -146,6 +148,7 @@ impl Value {
                     }
                 }
                 Type::Vec2 | Type::Vec3 => unimplemented!(),
+                Type::QueryId | Type::QueryStatus => unimplemented!(),
                 Type::Option(_) => unreachable!(),
                 Type::Fixed(_) | Type::UFixed(_) => source
                     .parse::<Decimal>()
