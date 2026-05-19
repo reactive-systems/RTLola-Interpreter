@@ -213,7 +213,7 @@ impl InputMap for CsvRecord {
     fn func_for_input(
         name: &str,
         data: Self::CreationData,
-    ) -> Result<Box<dyn (Fn(&Self) -> Result<Value, Self::Error>)>, Self::Error> {
+    ) -> Result<Box<dyn (Fn(&Self) -> Result<Value, Self::Error>) + Send>, Self::Error> {
         let (ty, idx) = data
             .get(name)
             .map(|(t, i)| (t.clone(), *i))
