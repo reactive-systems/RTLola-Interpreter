@@ -201,7 +201,7 @@ impl From<Infallible> for EventFactoryError {
 /// ```
 /// use std::fmt::Formatter;
 ///
-/// use rtlola_io_plugins::inputs::{EventFactoryError, InputMap};
+/// use rtlola_io_plugins::inputs::{EventFactoryError, InputMap, ValueGetter};
 /// use rtlola_io_plugins::value::Value;
 /// #[cfg(feature = "serde")]
 /// use serde::{Deserialize, Serialize};
@@ -237,8 +237,7 @@ impl From<Infallible> for EventFactoryError {
 ///     fn func_for_input(
 ///         name: &str,
 ///         _data: Self::CreationData,
-///     ) -> Result<Box<dyn (Fn(&MyType) -> Result<Value, EventFactoryError>)>, EventFactoryError>
-///     {
+///     ) -> Result<ValueGetter<MyType, EventFactoryError>, EventFactoryError> {
 ///         match name {
 ///             "a" => Ok(Box::new(Self::a)),
 ///             "b" => Ok(Box::new(Self::b)),

@@ -18,7 +18,7 @@ authors = [
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-rtlola-frontend = { git = "ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git", branch = "sql_query" }
+rtlola-frontend = { git = "ssh://git@projects.cispa.saarland/group-finkbeiner/tools/RTLola/RTLola-Frontend.git", branch = "development" }
 serde = { version = "1.0.145", optional = true }
 
 # Csv plugin dependencies
@@ -57,6 +57,8 @@ log_printer = ["termcolor"]
 statistics_plugin = ["crossterm"]
 serde = ["ordered-float/serde", "dep:serde"]
 send = []
+# Support for the query values and types of the frontend
+queries = ["rtlola-frontend/queries"]
 
 [dev-dependencies]
 portpicker = "0.1.1"

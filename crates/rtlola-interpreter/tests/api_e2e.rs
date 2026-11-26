@@ -19,7 +19,7 @@ use junit_report::{
 use ordered_float::NotNan;
 use rtlola_frontend::mir::Type;
 use rtlola_interpreter::{ConfigBuilder, Monitor, Value};
-use rtlola_io_plugins::inputs::{InputMap, MappedFactory};
+use rtlola_io_plugins::inputs::{InputMap, MappedFactory, ValueGetter};
 use rtlola_io_plugins::outputs::TriggerMessages;
 use rtlola_io_plugins::time::RelativeFloat;
 use rust_decimal::Decimal;
@@ -213,7 +213,7 @@ impl InputMap for CsvRecord {
     fn func_for_input(
         name: &str,
         data: Self::CreationData,
-    ) -> Result<Box<dyn (Fn(&Self) -> Result<Value, Self::Error>) + Send>, Self::Error> {
+    ) -> Result<ValueGetter<Self, Self::Error>, Self::Error> {
         let (ty, idx) = data
             .get(name)
             .map(|(t, i)| (t.clone(), *i))
