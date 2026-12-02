@@ -56,6 +56,9 @@ json_plugin = ["jsonl", "serde", "serde_json"]
 log_printer = ["termcolor"]
 statistics_plugin = ["crossterm"]
 serde = ["ordered-float/serde", "dep:serde"]
+send = []
+# Support for the query values and types of the frontend
+queries = ["rtlola-frontend/queries"]
 
 [dev-dependencies]
 portpicker = "0.1.1"

@@ -547,7 +547,7 @@ impl InputMap for PcapRecord {
             }
         };
 
-        let inner_fn: Box<dyn Fn(&SlicedPacket) -> Value> = match layers[0] {
+        let inner_fn: Box<dyn Fn(&SlicedPacket) -> Value + Send> = match layers[0] {
             "Ethernet" => {
                 if layers.len() != 2 {
                     return Err(PcapError::UnknownInput(name.to_string()));
