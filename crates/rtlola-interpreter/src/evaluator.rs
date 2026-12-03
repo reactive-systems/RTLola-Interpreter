@@ -4692,6 +4692,37 @@ mod tests {
     }
 
     #[test]
+    fn instance_argmin_argmax_ties() {
+        let (mir, eval, mut time) = setup(
+            "input i: UInt8
+        input v: Int64
+        output o(p)
+            spawn with i
+            eval when p == i with v
+        output amin @i := o.aggregate(over_instances: all, using: argmin).defaults(to: 0)
+        output amax @i := o.aggregate(over_instances: all, using: argmax).defaults(to: 0)",
+        );
+        let mut eval = eval.into_evaluator();
+        let mut tracer = NoTracer::default();
+        let amin_ref = mir.unparameterized_outputs[0].as_stream_ref();
+        let amax_ref = mir.unparameterized_outputs[1].as_stream_ref();
+
+        // Of instances with equal values, the one with the smallest parameter is returned.
+        for (i, v, amin, amax) in [
+            (5, 3, 5, 5),
+            (2, 3, 2, 2),
+            (7, 3, 2, 2),
+            (9, 1, 9, 2),
+            (1, 9, 9, 1),
+        ] {
+            eval.eval_event(&[Unsigned(i), Signed(v)], time, &mut tracer);
+            assert_eq!(eval.peek_value(amin_ref, &[], 0).unwrap(), Unsigned(amin));
+            assert_eq!(eval.peek_value(amax_ref, &[], 0).unwrap(), Unsigned(amax));
+            time += Duration::from_secs(1);
+        }
+    }
+
+    #[test]
     fn all_aggregations() {
         let (mir, eval, mut time) = setup(
             "input a:  Int64
@@ -4721,6 +4752,52 @@ mod tests {
 
         assert_eq!(eval.peek_value(c_ref, &[], 0).unwrap(), Unsigned(7));
         assert_eq!(eval.peek_value(d_ref, &[], 0).unwrap(), Signed(15));
+    }
+
+    #[test]
+    fn argmin_argmax_time() {
+        let (mir, eval, mut time) = setup_time(
+            "input a: Int64
+        output b @1Hz := a.aggregate(over: 3s, using: argmin).defaults(to: -1.0)
+        output c @1Hz := a.aggregate(over: 3s, using: argmax).defaults(to: -1.0)
+        output d := a.aggregate(over_discrete: all, using: argmin).defaults(to: -1.0)
+        output e := a.aggregate(over_discrete: all, using: argmax).defaults(to: -1.0)
+        output f := a.aggregate(over_discrete: 3, using: argmin).defaults(to: -1.0)
+        output g := a.aggregate(over_discrete: 3, using: argmax).defaults(to: -1.0)",
+        );
+        let mut eval = eval.into_evaluator();
+        let in_ref = StreamReference::In(0);
+        let outputs: Vec<_> = mir.unparameterized_outputs.iter().collect();
+        let secs = |s: f64| Float(NotNan::new(s).unwrap());
+
+        // Inputs at 0.5s, 1.5s, ..., the outputs are evaluated at 1s, 2s, ... Of equal values,
+        // the earlier one is kept. The sliding window over 3s and the discrete window over the
+        // last 3 values contain the same values.
+        // (value, [sliding argmin, sliding argmax, all argmin, all argmax, discrete argmin,
+        // discrete argmax])
+        let steps = [
+            (5, [0.5, 0.5, 0.5, 0.5, 0.5, 0.5]),
+            (2, [1.5, 0.5, 1.5, 0.5, 1.5, 0.5]),
+            (7, [1.5, 2.5, 1.5, 2.5, 1.5, 2.5]),
+            (2, [1.5, 2.5, 1.5, 2.5, 1.5, 2.5]),
+            (9, [3.5, 4.5, 1.5, 4.5, 3.5, 4.5]),
+            (1, [5.5, 4.5, 5.5, 4.5, 5.5, 4.5]),
+        ];
+        time += Duration::from_millis(500);
+        for (v, expected) in steps {
+            accept_input_timed!(eval, in_ref, Signed(v), time);
+            time += Duration::from_millis(500);
+            for (o, expected) in outputs.iter().zip(expected) {
+                eval_stream_timed!(eval, o.reference, vec![], time);
+                assert_eq!(
+                    eval.peek_value(o.as_stream_ref(), &[], 0).unwrap(),
+                    secs(expected),
+                    "{} at {time:?}",
+                    o.name
+                );
+            }
+            time += Duration::from_millis(500);
+        }
     }
 
     #[test]
