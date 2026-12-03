@@ -4,10 +4,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.4.0] - ?
+## [0.4.0] - 03.12.2026
 
 ### Changed
 - Moved common interpreter functionalities to io plugins
+- `Incremental` is now a struct instead of a type alias, and `sort_incremental` is replaced by `Incremental::sorted`.
+- Errors of event factories must now also be `Sync` to be compatible with `anyhow`.
+
+### Added
+- `PartialEq` and `Eq` for `Incremental` and `TotalIncremental`, with `sorted_inputs` and `sorted_outputs` for comparing verdicts.
+- `Value::QueryStatus` and support for inputs receiving query results.
+- `MaybeSend` trait to require event factories and value getters to be `Send`.
 
 ## [0.3.0] - 15.05.2025
 

@@ -4,15 +4,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.12.0] - T.B.A
+## [0.12.0] - 03.12.2026
 
 ### Changed
 - Moved common interpreter functionality to io plugins
+- Conversions from `Value` now implement `TryFrom` instead of `TryInto`.
 
 ### Added
 - ArgMin / ArgMax instance aggregation functions
+- ArgMin / ArgMax for sliding, discrete and all windows, returning the time of the value in seconds.
 - Logarithmic functions
 - All aggregations
+- Support for the `Vec2` and `Vec3` types and the vector functions of the frontend.
+- `TryFrom<Value>` for tuples.
 
 ### Fixed
 - Local periodic close conditions not getting scheduled.
