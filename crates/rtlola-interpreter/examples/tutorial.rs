@@ -1,17 +1,16 @@
 use std::error::Error;
 use std::net::{TcpStream, UdpSocket};
 
-use rtlola_interpreter::input::AssociatedEventFactory;
-use rtlola_interpreter::monitor::TriggerMessages;
-use rtlola_interpreter::time::{AbsoluteFloat, RealTime};
 use rtlola_interpreter::ConfigBuilder;
 use rtlola_interpreter_macros::{CompositFactory, ValueFactory};
 use rtlola_io_plugins::inputs::byte_plugin::upd::UdpReader;
-use rtlola_io_plugins::inputs::byte_plugin::ByteEventSource;
-use rtlola_io_plugins::inputs::EventSource;
+use rtlola_io_plugins::inputs::{AssociatedEventFactory, EventSource};
 use rtlola_io_plugins::outputs::byte_plugin::{BincodeSink, SerdeByteSerializer};
-use rtlola_io_plugins::outputs::{VerdictRepresentationFactory, VerdictsSink};
+use rtlola_io_plugins::outputs::{TriggerMessages, VerdictRepresentationFactory, VerdictsSink};
+use rtlola_io_plugins::time::{AbsoluteFloat, RealTime};
 use serde::{Deserialize, Serialize};
+
+use rtlola_io_plugins::inputs::byte_plugin::ByteEventSource;
 
 #[derive(ValueFactory, Serialize, Deserialize)]
 struct Gnss {

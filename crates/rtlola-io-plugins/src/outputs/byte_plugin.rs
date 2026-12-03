@@ -2,10 +2,11 @@
 use std::error::Error;
 use std::marker::PhantomData;
 
-use rtlola_interpreter::monitor::VerdictRepresentation;
-use rtlola_interpreter::output::VerdictFactory;
-use rtlola_interpreter::time::OutputTimeRepresentation;
 use serde::Serialize;
+
+use crate::outputs::factory::VerdictFactory;
+use crate::outputs::VerdictRepresentation;
+use crate::time::OutputTimeRepresentation;
 
 use super::VerdictsSink;
 

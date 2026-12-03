@@ -7,8 +7,11 @@ use std::ops::{AddAssign, DivAssign, MulAssign, RemAssign, SubAssign};
 use num::ToPrimitive;
 use num_traits::Pow;
 use ordered_float::NotNan;
+#[cfg(feature = "queries")]
+use rtlola_frontend::mir::QueryStatus;
 use rtlola_frontend::mir::Type;
 use rust_decimal::Decimal;
+use seq_macro::seq;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
@@ -58,6 +61,8 @@ pub enum Value {
     A signed fixed-point number
     */
     Decimal(Decimal),
+    #[cfg(feature = "queries")]
+    QueryStatus(QueryStatus),
 }
 
 impl Display for Value {
@@ -84,11 +89,21 @@ impl Display for Value {
                 write!(f, "{}", hex)
             }
             Decimal(i) => write!(f, "{i}"),
+            #[cfg(feature = "queries")]
+            QueryStatus(s) => write!(f, "QueryStatus::{s}"),
         }
     }
 }
 
 impl Value {
+    /// Returns the given value if it is not None, otherwise return the result from `f`
+    pub fn unwrap_or_else(self, mut f: impl FnMut() -> Value) -> Value {
+        match self {
+            None => f(),
+            other => other,
+        }
+    }
+
     /// Returns the interpreted values of an byte representation, if possible:
     /// # Arguments
     /// * 'source' - A byte slice that holds the value
@@ -136,8 +151,10 @@ impl Value {
                         unimplemented!()
                     }
                 }
-
-                Type::Option(_) | Type::Function { args: _, ret: _ } => unreachable!(),
+                Type::Vec2 | Type::Vec3 => unimplemented!(),
+                #[cfg(feature = "queries")]
+                Type::QueryId | Type::QueryStatus => unimplemented!(),
+                Type::Option(_) => unreachable!(),
                 Type::Fixed(_) | Type::UFixed(_) => source
                     .parse::<Decimal>()
                     .map(Decimal)
@@ -149,12 +166,12 @@ impl Value {
     }
 
     /// Decides if a value is of type bool
-    pub(crate) fn is_bool(&self) -> bool {
+    pub fn is_bool(&self) -> bool {
         matches!(self, Bool(_))
     }
 
     /// Returns the boolean value of a 'Bool' value type
-    pub(crate) fn as_bool(&self) -> bool {
+    pub fn as_bool(&self) -> bool {
         if let Bool(b) = *self {
             b
         } else {
@@ -327,7 +344,7 @@ impl Value {
     /// Returns the powered value of a value type, with:
     /// # Arguments:
     /// * 'exp' - The exponent given as a 'Value'
-    pub(crate) fn pow(self, exp: Value) -> Value {
+    pub fn pow(self, exp: Value) -> Value {
         match (self, exp) {
             (Unsigned(v1), Unsigned(v2)) => Unsigned(v1.pow(v2 as u32)),
             (Signed(v1), Signed(v2)) => Signed(v1.pow(v2 as u32)),
@@ -352,6 +369,17 @@ impl ops::BitAnd for Value {
     }
 }
 
+impl ops::BitAndAssign for Value {
+    fn bitand_assign(&mut self, other: Self) {
+        match (self, other) {
+            (Bool(v1), Bool(v2)) => v1.bitand_assign(v2),
+            (Unsigned(u1), Unsigned(u2)) => u1.bitand_assign(u2),
+            (Signed(s1), Signed(s2)) => s1.bitand_assign(s2),
+            (a, b) => panic!("Incompatible types: ({:?},{:?})", a, b),
+        }
+    }
+}
+
 impl ops::BitOr for Value {
     type Output = Value;
 
@@ -360,6 +388,17 @@ impl ops::BitOr for Value {
             (Bool(v1), Bool(v2)) => Bool(v1 || v2),
             (Unsigned(u1), Unsigned(u2)) => Unsigned(u1 | u2),
             (Signed(s1), Signed(s2)) => Signed(s1 | s2),
+            (a, b) => panic!("Incompatible types: ({:?},{:?})", a, b),
+        }
+    }
+}
+
+impl ops::BitOrAssign for Value {
+    fn bitor_assign(&mut self, rhs: Self) {
+        match (self, rhs) {
+            (Bool(v1), Bool(v2)) => v1.bitor_assign(v2),
+            (Unsigned(u1), Unsigned(u2)) => u1.bitor_assign(u2),
+            (Signed(s1), Signed(s2)) => s1.bitor_assign(s2),
             (a, b) => panic!("Incompatible types: ({:?},{:?})", a, b),
         }
     }
@@ -454,9 +493,35 @@ impl From<bool> for Value {
     }
 }
 
+impl TryFrom<Value> for bool {
+    type Error = ValueConvertError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let Bool(b) = value {
+            Ok(b)
+        } else {
+            Err(ValueConvertError::TypeMismatch(value))
+        }
+    }
+}
+
 impl From<i16> for Value {
     fn from(i: i16) -> Self {
         Signed(i as i64)
+    }
+}
+
+impl TryFrom<Value> for i16 {
+    type Error = ValueConvertError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let Signed(i) = value {
+            let inner = i16::try_from(i)
+                .map_err(|_| ValueConvertError::IntError(Signed(i), "i16".to_string()))?;
+            Ok(inner)
+        } else {
+            Err(ValueConvertError::TypeMismatch(value))
+        }
     }
 }
 
@@ -466,9 +531,35 @@ impl From<i32> for Value {
     }
 }
 
+impl TryFrom<Value> for i32 {
+    type Error = ValueConvertError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let Signed(i) = value {
+            let inner = i32::try_from(i)
+                .map_err(|_| ValueConvertError::IntError(Signed(i), "i32".to_string()))?;
+            Ok(inner)
+        } else {
+            Err(ValueConvertError::TypeMismatch(value))
+        }
+    }
+}
+
 impl From<i64> for Value {
     fn from(i: i64) -> Self {
         Signed(i)
+    }
+}
+
+impl TryFrom<Value> for i64 {
+    type Error = ValueConvertError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let Signed(i) = value {
+            Ok(i)
+        } else {
+            Err(ValueConvertError::TypeMismatch(value))
+        }
     }
 }
 
@@ -478,9 +569,37 @@ impl From<u16> for Value {
     }
 }
 
+impl TryFrom<Value> for u16 {
+    type Error = ValueConvertError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let Unsigned(u) = value {
+            let inner = u16::try_from(u)
+                .map_err(|_| ValueConvertError::IntError(Unsigned(u), "u16".to_string()))?;
+            Ok(inner)
+        } else {
+            Err(ValueConvertError::TypeMismatch(value))
+        }
+    }
+}
+
 impl From<u32> for Value {
     fn from(u: u32) -> Self {
         Unsigned(u as u64)
+    }
+}
+
+impl TryFrom<Value> for u32 {
+    type Error = ValueConvertError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let Unsigned(u) = value {
+            let inner = u32::try_from(u)
+                .map_err(|_| ValueConvertError::IntError(Unsigned(u), "u32".to_string()))?;
+            Ok(inner)
+        } else {
+            Err(ValueConvertError::TypeMismatch(value))
+        }
     }
 }
 
@@ -490,9 +609,33 @@ impl From<u64> for Value {
     }
 }
 
+impl TryFrom<Value> for u64 {
+    type Error = ValueConvertError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let Unsigned(u) = value {
+            Ok(u)
+        } else {
+            Err(ValueConvertError::TypeMismatch(value))
+        }
+    }
+}
+
 impl From<String> for Value {
     fn from(value: String) -> Self {
         Str(value.into_boxed_str())
+    }
+}
+
+impl TryFrom<Value> for String {
+    type Error = ValueConvertError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let Str(s) = value {
+            Ok(s.to_string())
+        } else {
+            Err(ValueConvertError::TypeMismatch(value))
+        }
     }
 }
 
@@ -505,6 +648,18 @@ impl From<&str> for Value {
 impl From<Vec<u8>> for Value {
     fn from(value: Vec<u8>) -> Self {
         Bytes(value.into_boxed_slice())
+    }
+}
+
+impl TryFrom<Value> for Vec<u8> {
+    type Error = ValueConvertError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let Bytes(b) = value {
+            Ok(b.to_vec())
+        } else {
+            Err(ValueConvertError::TypeMismatch(value))
+        }
     }
 }
 
@@ -523,6 +678,18 @@ impl TryFrom<f64> for Value {
     }
 }
 
+impl TryFrom<Value> for f64 {
+    type Error = ValueConvertError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let Float(v) = value {
+            Ok(v.into_inner())
+        } else {
+            Err(ValueConvertError::TypeMismatch(value))
+        }
+    }
+}
+
 impl TryFrom<f32> for Value {
     type Error = ValueConvertError;
 
@@ -532,9 +699,35 @@ impl TryFrom<f32> for Value {
     }
 }
 
+impl TryFrom<Value> for f32 {
+    type Error = ValueConvertError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let Float(f) = value {
+            Ok(f.into_inner() as f32)
+        } else {
+            Err(ValueConvertError::TypeMismatch(value))
+        }
+    }
+}
+
 impl From<Decimal> for Value {
     fn from(value: Decimal) -> Self {
         Self::Decimal(value)
+    }
+}
+
+impl TryFrom<Value> for Decimal {
+    type Error = ValueConvertError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        match value {
+            Unsigned(v) => Ok(v.into()),
+            Signed(v) => Ok(v.into()),
+            Float(v) => Ok(v.to_f64().unwrap().try_into().unwrap()),
+            Decimal(v) => Ok(v),
+            _ => Err(ValueConvertError::ValueNotSupported(Box::new(value))),
+        }
     }
 }
 
@@ -544,145 +737,111 @@ impl From<usize> for Value {
     }
 }
 
+impl TryFrom<Value> for usize {
+    type Error = ValueConvertError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let Unsigned(u) = value {
+            let inner = usize::try_from(u)
+                .map_err(|_| ValueConvertError::IntError(Unsigned(u), "usize".to_string()))?;
+            Ok(inner)
+        } else {
+            Err(ValueConvertError::TypeMismatch(value))
+        }
+    }
+}
+
 impl<T: Into<Value>> From<Option<T>> for Value {
     fn from(value: Option<T>) -> Self {
         value.map(T::into).unwrap_or(None)
     }
 }
 
-impl TryInto<bool> for Value {
+impl<T: TryFrom<Value, Error = ValueConvertError>> TryFrom<Value> for Option<T> {
     type Error = ValueConvertError;
 
-    fn try_into(self) -> Result<bool, Self::Error> {
-        if let Bool(b) = self {
-            Ok(b)
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let None = value {
+            Ok(Option::None)
         } else {
-            Err(ValueConvertError::TypeMismatch(self))
+            Ok(Some(T::try_from(value)?))
         }
     }
 }
 
-impl TryInto<u64> for Value {
+impl TryFrom<Value> for Box<[Value]> {
     type Error = ValueConvertError;
 
-    fn try_into(self) -> Result<u64, Self::Error> {
-        if let Unsigned(v) = self {
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let Tuple(v) = value {
             Ok(v)
         } else {
-            Err(ValueConvertError::TypeMismatch(self))
+            Err(ValueConvertError::TypeMismatch(value))
         }
     }
 }
 
-impl TryInto<i64> for Value {
+impl TryFrom<Value> for Vec<Value> {
     type Error = ValueConvertError;
 
-    fn try_into(self) -> Result<i64, Self::Error> {
-        if let Signed(v) = self {
-            Ok(v)
-        } else {
-            Err(ValueConvertError::TypeMismatch(self))
-        }
-    }
-}
-
-impl TryInto<f64> for Value {
-    type Error = ValueConvertError;
-
-    fn try_into(self) -> Result<f64, Self::Error> {
-        if let Float(v) = self {
-            Ok(v.into_inner())
-        } else {
-            Err(ValueConvertError::TypeMismatch(self))
-        }
-    }
-}
-
-impl TryInto<Box<[Value]>> for Value {
-    type Error = ValueConvertError;
-
-    fn try_into(self) -> Result<Box<[Value]>, Self::Error> {
-        if let Tuple(v) = self {
-            Ok(v)
-        } else {
-            Err(ValueConvertError::TypeMismatch(self))
-        }
-    }
-}
-
-impl TryInto<Vec<Value>> for Value {
-    type Error = ValueConvertError;
-
-    fn try_into(self) -> Result<Vec<Value>, Self::Error> {
-        if let Tuple(v) = self {
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let Tuple(v) = value {
             Ok(v.to_vec())
         } else {
-            Err(ValueConvertError::TypeMismatch(self))
+            Err(ValueConvertError::TypeMismatch(value))
         }
     }
 }
 
-impl TryInto<Box<str>> for Value {
+impl TryFrom<Value> for Box<str> {
     type Error = ValueConvertError;
 
-    fn try_into(self) -> Result<Box<str>, Self::Error> {
-        if let Str(v) = self {
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        if let Str(v) = value {
             Ok(v)
         } else {
-            Err(ValueConvertError::TypeMismatch(self))
+            Err(ValueConvertError::TypeMismatch(value))
         }
     }
 }
 
-impl TryInto<String> for Value {
-    type Error = ValueConvertError;
+macro_rules! try_from_tuple {
+    ($num: literal) => {
+        seq! {N in 1..=$num {
+            impl<#(T~N,)*
+            >TryFrom<Value> for (#(T~N,)*)
+            where
+                #(
+                    T~N: TryFrom<Value, Error = ValueConvertError>,
+                )*
+            {
+                type Error = ValueConvertError;
 
-    fn try_into(self) -> Result<String, Self::Error> {
-        if let Str(v) = self {
-            Ok(v.to_string())
-        } else {
-            Err(ValueConvertError::TypeMismatch(self))
-        }
-    }
+                fn try_from(value: Value) -> Result<(#(T~N,)*), Self::Error> {
+                     if let Tuple(t) = value {
+                        let [#(v~N,)*] = *<Box<[Value; $num]>>::try_from(t)
+                            .map_err(|t| ValueConvertError::TypeMismatch(Tuple(t)))?;
+                        Ok((#(v~N.try_into()?,)*))
+                    } else {
+                        Err(ValueConvertError::TypeMismatch(value))
+                    }
+                }
+            }
+        }}
+    };
 }
 
-impl TryInto<Box<[u8]>> for Value {
-    type Error = ValueConvertError;
-
-    fn try_into(self) -> Result<Box<[u8]>, Self::Error> {
-        if let Bytes(v) = self {
-            Ok(v)
-        } else {
-            Err(ValueConvertError::TypeMismatch(self))
-        }
-    }
-}
-
-impl TryInto<Vec<u8>> for Value {
-    type Error = ValueConvertError;
-
-    fn try_into(self) -> Result<Vec<u8>, Self::Error> {
-        if let Bytes(v) = self {
-            Ok(v.to_vec())
-        } else {
-            Err(ValueConvertError::TypeMismatch(self))
-        }
-    }
-}
-
-impl TryInto<Decimal> for Value {
-    type Error = ValueConvertError;
-
-    fn try_into(self) -> Result<Decimal, Self::Error> {
-        match self {
-            Unsigned(v) => Ok(v.into()),
-            Signed(v) => Ok(v.into()),
-            Float(v) => Ok(v.to_f64().unwrap().try_into().unwrap()),
-            Decimal(v) => Ok(v),
-            _ => Err(ValueConvertError::ValueNotSupported(Box::new(self))),
-        }
-    }
-}
+try_from_tuple!(2);
+try_from_tuple!(3);
+try_from_tuple!(4);
+try_from_tuple!(5);
+try_from_tuple!(6);
+try_from_tuple!(7);
+try_from_tuple!(8);
+try_from_tuple!(9);
+try_from_tuple!(10);
+try_from_tuple!(11);
+try_from_tuple!(12);
 
 #[derive(Debug)]
 /// Describes an error occurring when converting from or into a value.
@@ -694,9 +853,11 @@ pub enum ValueConvertError {
     /// Could not parse value given as string into type.
     ParseError(Type, String),
     /// The given value is not supported by the interpreter.
-    ValueNotSupported(Box<dyn std::fmt::Debug + Send>),
+    ValueNotSupported(Box<dyn std::fmt::Debug + Send + Sync>),
     /// The given float is NaN.
     FloatIsNan,
+    /// Given numerical value did not fit into requested integer size.
+    IntError(Value, String),
 }
 
 impl Display for ValueConvertError {
@@ -712,6 +873,9 @@ impl Display for ValueConvertError {
             ValueConvertError::FloatIsNan => write!(f, "The given Float is not a number (NaN)"),
             ValueConvertError::ValueNotSupported(v) => {
                 write!(f, "The value {v:?} is not supported by the interpreter.")
+            }
+            ValueConvertError::IntError(val, target) => {
+                write!(f, "The value {val:?} does not fit into {target}")
             }
         }
     }

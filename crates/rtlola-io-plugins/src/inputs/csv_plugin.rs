@@ -11,11 +11,12 @@ use std::path::PathBuf;
 use csv::{
     ByteRecord, Reader as CSVReader, ReaderBuilder, Result as ReaderResult, StringRecord, Trim,
 };
-use rtlola_interpreter::input::{EventFactoryError, InputMap, ValueGetter};
-use rtlola_interpreter::rtlola_frontend::mir::InputStream;
-use rtlola_interpreter::rtlola_mir::{RtLolaMir, Type};
-use rtlola_interpreter::time::TimeRepresentation;
-use rtlola_interpreter::Value;
+use rtlola_frontend::mir::{InputStream, Type};
+use rtlola_frontend::RtLolaMir;
+
+use crate::inputs::{EventFactoryError, InputMap, ValueGetter};
+use crate::time::TimeRepresentation;
+use crate::value::Value;
 
 use super::EventSource;
 
@@ -111,6 +112,12 @@ impl InputMap for CsvRecord {
         name: &str,
         data: Self::CreationData,
     ) -> Result<ValueGetter<Self, Self::Error>, Self::Error> {
+        // Inputs receiving query results do not need a column
+        #[cfg(feature = "queries")]
+        let Some(&col_idx) = data.name2col.get(name) else {
+            return Ok(Box::new(move |_| Ok(Value::None)));
+        };
+        #[cfg(not(feature = "queries"))]
         let col_idx = data.name2col[name];
         let ty = data.name2type[name].clone();
         let name = name.to_string();
@@ -134,15 +141,16 @@ impl CsvColumnMapping {
     ) -> Result<CsvColumnMapping, Box<dyn Error>> {
         let name2col = inputs
             .iter()
-            .map(|i| {
-                if let Some(pos) = header.iter().position(|entry| entry == i.name) {
-                    Ok((i.name.clone(), pos))
-                } else {
-                    Err(format!(
-                        "error: CSV header does not contain an entry for stream `{}`.",
-                        &i.name
-                    ))
-                }
+            .filter_map(|i| match header.iter().position(|entry| entry == i.name) {
+                Some(pos) => Some(Ok((i.name.clone(), pos))),
+                // Inputs receiving query results do not need a column
+                #[cfg(feature = "queries")]
+                None => None,
+                #[cfg(not(feature = "queries"))]
+                None => Some(Err(format!(
+                    "error: CSV header does not contain an entry for stream `{}`.",
+                    &i.name
+                ))),
             })
             .collect::<Result<HashMap<String, usize>, String>>()?;
 

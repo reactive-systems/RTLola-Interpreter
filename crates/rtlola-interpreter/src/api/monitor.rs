@@ -9,7 +9,7 @@
 //! An input method has to implement the [EventFactory](crate::input::EventFactory) trait. Out of the box two different methods are provided:
 //! * [ArrayFactory](crate::input::ArrayFactory): Provides a basic input method for anything that already is an [Event] or that can be transformed into one using `TryInto<[Value]>`.
 //! * [MappedFactory](crate::input::MappedFactory): Is a more elaborate input method. It allows to provide a custom data structure to the monitor as an event, as long as it implements the [InputMap](crate::input::InputMap) trait.
-//!     If implemented this traits provides functionality to generate a new value for any input stream from the data structure.
+//!   If implemented this trait provides functionality to generate a new value for any input stream from the data structure.
 //!
 //! # Output Method
 //! The [Monitor] can provide output with a varying level of detail captured by the [VerdictRepresentation] trait. The different output formats are:
@@ -18,272 +18,21 @@
 //! * [TotalIncremental](crate::monitor::TotalIncremental): For each processed event a complete list of monitor state changes is provided
 //! * [TriggerMessages]: For each event a list of violated triggers with their description is produced.
 use std::cell::RefCell;
-use std::fmt::{Debug, Display, Formatter};
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::time::Duration;
 
-use itertools::Itertools;
-use rtlola_frontend::mir::{InputReference, OutputReference, RtLolaMir, TriggerReference, Type};
-#[cfg(feature = "serde")]
-use serde::Serialize;
+use rtlola_frontend::mir::{InputReference, OutputReference, RtLolaMir, Type};
+use rtlola_io_plugins::inputs::{EventFactory, EventFactoryError};
+use rtlola_io_plugins::outputs::{
+    Incremental, Total, TotalIncremental, Tracer, TriggerMessages, VerdictRepresentation, Verdicts,
+};
 
 use crate::config::{Config, ExecutionMode};
-use crate::configuration::time::{OutputTimeRepresentation, RelativeFloat, TimeRepresentation};
 use crate::evaluator::{Evaluator, EvaluatorData};
-use crate::input::{EventFactory, EventFactoryError};
-use crate::schedule::schedule_manager::ScheduleManager;
 use crate::schedule::DynamicSchedule;
-use crate::storage::Value;
-use crate::{CondSerialize, Time};
-
-/// An event to be handled by the interpreter
-pub type Event = Vec<Value>;
-
-/**
-    Provides the functionality to generate a snapshot of the streams values.
-*/
-pub trait VerdictRepresentation: Clone + Debug + Send + CondSerialize + 'static {
-    /// This subtype captures the tracing capabilities of the verdict representation.
-    type Tracing: Tracer;
-
-    /// Creates a snapshot of the streams values.
-    fn create(data: RawVerdict) -> Self;
-
-    /// Creates a snapshot of the streams values including tracing data.
-    fn create_with_trace(data: RawVerdict, _tracing: Self::Tracing) -> Self {
-        Self::create(data)
-    }
-
-    /// Returns whether the verdict is empty. I.e. it doesn't contain any information.
-    fn is_empty(&self) -> bool;
-}
-
-/**
-Provides the functionality to collect additional tracing data during evaluation.
-The 'start' methods are guaranteed to be called before the 'end' method, while either both or none of them are called.
- */
-pub trait Tracer: Default + Clone + Debug + Send + 'static {
-    /// This method is invoked at the start of event parsing
-    fn parse_start(&mut self) {}
-    /// This method is invoked at the end of event parsing
-    fn parse_end(&mut self) {}
-
-    /// This method is invoked at the start of the evaluation cycle.
-    fn eval_start(&mut self) {}
-    /// This method is invoked at the end of the evaluation cycle.
-    fn eval_end(&mut self) {}
-
-    /// This method is invoked at the start of the spawn evaluation of stream `output`
-    fn spawn_start(&mut self, _output: OutputReference) {}
-    /// This method is invoked at the end of the spawn evaluation of stream `output`
-    fn spawn_end(&mut self, _output: OutputReference) {}
-
-    /// This method is invoked at the start of the evaluation of stream `output`
-    fn instance_eval_start(&mut self, _output: OutputReference, _instance: &[Value]) {}
-    /// This method is invoked at the end of the evaluation of stream `output`
-    fn instance_eval_end(&mut self, _output: OutputReference, _instance: &[Value]) {}
-
-    /// This method is invoked at the start of the close evaluation of stream `output`
-    fn close_start(&mut self, _output: OutputReference, _instance: &[Value]) {}
-    /// This method is invoked at the end of the close evaluation of stream `output`
-    fn close_end(&mut self, _output: OutputReference, _instance: &[Value]) {}
-}
-
-/// This tracer provides no tracing data at all and serves as a default value.
-#[cfg_attr(feature = "serde", derive(Serialize))]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct NoTracer {}
-impl Tracer for NoTracer {}
-
-/// A generic VerdictRepresentation suitable to use with any tracer.
-#[cfg_attr(feature = "serde", derive(Serialize))]
-#[derive(Debug, Clone)]
-pub struct TracingVerdict<T: Tracer, V: VerdictRepresentation> {
-    /// The contained tracing information.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    pub tracer: T,
-    /// The verdict given in the chosen VerdictRepresentation
-    pub verdict: V,
-}
-
-impl<T: Tracer, V: VerdictRepresentation<Tracing = NoTracer>> VerdictRepresentation
-    for TracingVerdict<T, V>
-{
-    type Tracing = T;
-
-    fn create(data: RawVerdict) -> Self {
-        Self {
-            tracer: T::default(),
-            verdict: V::create(data),
-        }
-    }
-
-    fn create_with_trace(data: RawVerdict, tracing: Self::Tracing) -> Self {
-        Self {
-            tracer: tracing,
-            verdict: V::create(data),
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        V::is_empty(&self.verdict)
-    }
-}
-
-/// A type representing the parameters of a stream.
-/// If a stream is not dynamically created it defaults to `None`.
-/// If a stream is dynamically created but does not have parameters it defaults to `Some(vec![])`
-pub type Parameters = Option<Vec<Value>>;
-
-/// A stream instance. First element represents the parameter values of the instance, the second element the value of the instance.
-pub type Instance = (Parameters, Option<Value>);
-
-/// An enum representing a change in the monitor.
-#[cfg_attr(feature = "serde", derive(Serialize))]
-#[derive(Debug, Clone, Eq, PartialEq, Ord, PartialOrd)]
-pub enum Change {
-    /// Indicates that a new instance of a stream was created with the given values as parameters.
-    Spawn(Vec<Value>),
-    /// Indicates that an instance got a new value. The instance is identified through the given [Parameters].
-    Value(Parameters, Value),
-    /// Indicates that an instance was closed. The given values are the parameters of the closed instance.
-    Close(Vec<Value>),
-}
-
-impl Display for Change {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Change::Spawn(para) => write!(f, "Spawn<{}>", para.iter().join(", ")),
-            Change::Close(para) => write!(f, "Close<{}>", para.iter().join(", ")),
-            Change::Value(para, value) => match para {
-                Some(para) => write!(f, "Instance<{}> = {}", para.iter().join(", "), value),
-                None => write!(f, "Value = {}", value),
-            },
-        }
-    }
-}
-
-/**
-    Represents the changes of the monitor state. Each element represents a set of [Change]s of a specific output stream.
-*/
-pub type Incremental = Vec<(OutputReference, Vec<Change>)>;
-
-impl VerdictRepresentation for Incremental {
-    type Tracing = NoTracer;
-
-    fn create(data: RawVerdict) -> Self {
-        data.eval.peek_fresh_outputs()
-    }
-
-    fn is_empty(&self) -> bool {
-        Vec::is_empty(self)
-    }
-}
-
-/**
-Represents the changes of the monitor state divided into inputs, outputs and trigger.
-Changes of output streams are represented by a set of [Change]s.
-A change of an input is represented by its new [Value].
-A change of a trigger is represented by its [TriggerReference].
-
-Note: Only streams that actually changed are included in the collections.
- */
-#[cfg_attr(feature = "serde", derive(Serialize))]
-#[derive(Debug, Clone)]
-pub struct TotalIncremental {
-    /// The set of changed inputs.
-    pub inputs: Vec<(InputReference, Value)>,
-    /// The set of changed outputs.
-    pub outputs: Vec<(OutputReference, Vec<Change>)>,
-    /// The set of changed triggers. I.e. all triggers that were activated.
-    pub trigger: Vec<TriggerReference>,
-}
-
-impl VerdictRepresentation for TotalIncremental {
-    type Tracing = NoTracer;
-
-    fn create(data: RawVerdict) -> Self {
-        let inputs = data.eval.peek_fresh_input();
-        let outputs = data.eval.peek_fresh_outputs();
-        let trigger = data.eval.peek_violated_triggers();
-        Self {
-            inputs,
-            outputs,
-            trigger,
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.inputs.is_empty() && self.outputs.is_empty() && self.trigger.is_empty()
-    }
-}
-
-/**
-    Represents a snapshot of the monitor state containing the current value of each output and input stream.
-*/
-#[cfg_attr(feature = "serde", derive(Serialize))]
-#[derive(Debug, Clone, Eq, PartialEq)]
-pub struct Total {
-    /// The ith value in this vector is the current value of the ith input stream.
-    pub inputs: Vec<Option<Value>>,
-
-    /// The ith value in this vector is the vector of instances of the ith output stream.
-    /// If the stream has no instance yet, this vector is empty. If a stream is not parameterized, the vector will always be of size 1.
-    pub outputs: Vec<Vec<Instance>>,
-}
-
-impl VerdictRepresentation for Total {
-    type Tracing = NoTracer;
-
-    fn create(data: RawVerdict) -> Self {
-        Total {
-            inputs: data.eval.peek_inputs(),
-            outputs: data.eval.peek_outputs(),
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        false
-    }
-}
-
-/**
-    Represents the index and the formatted message of all violated triggers.
-*/
-pub type TriggerMessages = Vec<(OutputReference, Parameters, String)>;
-
-impl VerdictRepresentation for TriggerMessages {
-    type Tracing = NoTracer;
-
-    fn create(data: RawVerdict) -> Self
-    where
-        Self: Sized,
-    {
-        data.eval.peek_violated_triggers_messages()
-    }
-
-    fn is_empty(&self) -> bool {
-        Vec::is_empty(self)
-    }
-}
-
-/**
-    The [Verdicts] struct represents the verdict of the API.
-
-    It contains the output of the periodic streams with the `timed` field and the output of the event-based streams with `event`.
-    The field `timed` is a vector, containing all updates of periodic streams since the last event.
-*/
-#[cfg_attr(feature = "serde", derive(Serialize))]
-#[derive(Debug, Clone)]
-pub struct Verdicts<V: VerdictRepresentation, VerdictTime: OutputTimeRepresentation> {
-    /// All verdicts caused by timed streams given at each deadline that occurred.
-    pub timed: Vec<(VerdictTime::InnerTime, V)>,
-    /// The verdict that resulted from evaluation the event.
-    pub event: V,
-    /// The time of the event.
-    pub ts: VerdictTime::InnerTime,
-}
+use crate::schedule::schedule_manager::ScheduleManager;
+use rtlola_io_plugins::time::{OutputTimeRepresentation, RelativeFloat, Time, TimeRepresentation};
 
 /**
 The Monitor is the central object exposed by the API.
@@ -322,7 +71,7 @@ impl<Source, Mode, Verdict, VerdictTime> Monitor<Source, Mode, Verdict, VerdictT
 where
     Source: EventFactory,
     Mode: ExecutionMode,
-    Verdict: VerdictRepresentation,
+    Verdict: VerdictRepresentation + for<'a> From<RawVerdict<'a>>,
     VerdictTime: OutputTimeRepresentation,
 {
     ///setup
@@ -341,7 +90,7 @@ where
             .ir
             .inputs
             .iter()
-            .map(|i| (i.name.clone(), i.reference.in_ix()))
+            .map(|i| (i.name.clone(), i.reference))
             .collect();
 
         let eval_data = EvaluatorData::new(config.ir.clone(), dyn_schedule.clone());
@@ -367,7 +116,7 @@ where
     fn eval_deadlines(&mut self, ts: Time, only_before: bool) -> Vec<(Time, Verdict)> {
         let mut timed: Vec<(Time, Verdict)> = vec![];
         while self.schedule_manager.get_next_due().is_some() {
-            let mut tracer = Verdict::Tracing::default();
+            let mut tracer = Verdict::Tracer::default();
             tracer.eval_start();
             let due = self.schedule_manager.get_next_due().unwrap();
             if due > ts || (only_before && due == ts) {
@@ -379,7 +128,7 @@ where
             tracer.eval_end();
             timed.push((
                 due,
-                Verdict::create_with_trace(RawVerdict::from(&self.eval), tracer),
+                Verdict::create(RawVerdict::from(&self.eval)).with_tracer(tracer),
             ))
         }
         timed
@@ -388,14 +137,51 @@ where
 
 /// A raw verdict that is transformed into the respective representation
 #[allow(missing_debug_implementations)]
-#[derive(Copy, Clone)]
+#[derive(Clone)]
 pub struct RawVerdict<'a> {
     eval: &'a Evaluator,
 }
 
+impl<'a> rtlola_io_plugins::outputs::RawVerdict for RawVerdict<'a> {}
+
 impl<'a> From<&'a Evaluator> for RawVerdict<'a> {
-    fn from(eval: &'a Evaluator) -> Self {
-        RawVerdict { eval }
+    fn from(value: &'a Evaluator) -> Self {
+        Self { eval: value }
+    }
+}
+
+impl<'a> From<RawVerdict<'a>> for TotalIncremental {
+    fn from(data: RawVerdict) -> Self {
+        let inputs = data.eval.peek_fresh_input();
+        let outputs = data.eval.peek_fresh_outputs();
+        let trigger = data.eval.peek_violated_triggers();
+        Self {
+            inputs,
+            outputs,
+            trigger,
+        }
+    }
+}
+
+impl<'a> From<RawVerdict<'a>> for Incremental {
+    fn from(data: RawVerdict) -> Self {
+        Incremental(data.eval.peek_fresh_outputs())
+    }
+}
+
+impl<'a> From<RawVerdict<'a>> for Total {
+    fn from(data: RawVerdict) -> Self {
+        Total {
+            inputs: data.eval.peek_inputs(),
+            unparameterized_outputs: data.eval.peek_unparameterized_outputs(),
+            parameterized_outputs: data.eval.peek_parameterized_outputs(),
+        }
+    }
+}
+
+impl<'a> From<RawVerdict<'a>> for TriggerMessages {
+    fn from(data: RawVerdict) -> Self {
+        data.eval.peek_violated_triggers_messages()
     }
 }
 
@@ -404,7 +190,7 @@ impl<Source, Mode, Verdict, VerdictTime> Monitor<Source, Mode, Verdict, VerdictT
 where
     Source: EventFactory,
     Mode: ExecutionMode,
-    Verdict: VerdictRepresentation,
+    Verdict: VerdictRepresentation + for<'a> From<RawVerdict<'a>>,
     VerdictTime: OutputTimeRepresentation,
 {
     /**
@@ -417,7 +203,7 @@ where
         ev: Source::Record,
         ts: <Mode::SourceTime as TimeRepresentation>::InnerTime,
     ) -> Result<Verdicts<Verdict, VerdictTime>, EventFactoryError> {
-        let mut tracer = Verdict::Tracing::default();
+        let mut tracer = Verdict::Tracer::default();
 
         tracer.parse_start();
         let ev = self.source.get_event(ev)?;
@@ -435,7 +221,7 @@ where
         tracer.eval_start();
         self.eval.eval_event(ev.as_slice(), ts, &mut tracer);
         tracer.eval_end();
-        let event_change = Verdict::create_with_trace(RawVerdict::from(&self.eval), tracer);
+        let event_change = Verdict::create(RawVerdict::from(&self.eval)).with_tracer(tracer);
 
         let timed = timed
             .into_iter()
@@ -490,14 +276,14 @@ where
     The reference is valid for the lifetime of the monitor.
     */
     pub fn name_for_output(&self, id: OutputReference) -> &str {
-        self.ir.outputs[id].name.as_str()
+        self.ir.output(id.sr()).name()
     }
 
     /**
     Get the [OutputReference] of a trigger based on its index.
     */
-    pub fn trigger_stream_index(&self, id: usize) -> usize {
-        self.ir.triggers[id].output_reference.out_ix()
+    pub fn trigger_stream_index(&self, id: usize) -> OutputReference {
+        self.ir.triggers[id].output_reference
     }
 
     /**
@@ -511,7 +297,7 @@ where
     Get the number of output streams (this includes one output stream for each trigger).
     */
     pub fn number_of_output_streams(&self) -> usize {
-        self.ir.outputs.len()
+        self.ir.unparameterized_outputs.len() + self.ir.parameterized_outputs.len()
     }
 
     /**
@@ -536,7 +322,7 @@ where
     The reference is valid for the lifetime of the monitor.
     */
     pub fn type_of_output(&self, id: OutputReference) -> &Type {
-        &self.ir.outputs[id].ty
+        &self.ir.output(id.sr()).ty
     }
 
     /**
@@ -553,9 +339,9 @@ where
     }
 
     /// Switch [VerdictRepresentation]s of the [Monitor].
-    pub fn with_verdict_representation<T: VerdictRepresentation>(
+    pub fn with_verdict_representation<VR: VerdictRepresentation>(
         self,
-    ) -> Monitor<Source, Mode, T, VerdictTime> {
+    ) -> Monitor<Source, Mode, VR, VerdictTime> {
         let Monitor {
             ir,
             eval,
@@ -578,24 +364,24 @@ where
 }
 
 #[cfg(test)]
-#[cfg(not(feature = "serde"))]
 mod tests {
+    use rtlola_io_plugins::inputs::VectorFactory;
+    use rtlola_io_plugins::outputs::Change;
+    use rtlola_io_plugins::time::RelativeFloat;
+    use rtlola_io_plugins::value::Value;
     use std::convert::Infallible;
     use std::time::{Duration, Instant};
 
-    use crate::api::monitor::Change;
-    use crate::config::OfflineMode;
-    use crate::input::ArrayFactory;
-    use crate::monitor::{Incremental, Monitor, Total, Value, VerdictRepresentation};
-    use crate::time::RelativeFloat;
     use crate::ConfigBuilder;
+    use crate::config::OfflineMode;
+    use crate::monitor::{Incremental, Monitor, RawVerdict, Total, VerdictRepresentation};
 
-    fn setup<const N: usize, V: VerdictRepresentation>(
+    fn setup<const N: usize, V: VerdictRepresentation + for<'a> From<RawVerdict<'a>>>(
         spec: &str,
     ) -> (
         Instant,
         Monitor<
-            ArrayFactory<N, Infallible, [Value; N]>,
+            VectorFactory<Infallible, Vec<Value>>,
             OfflineMode<RelativeFloat>,
             V,
             RelativeFloat,
@@ -605,25 +391,11 @@ mod tests {
         let monitor = ConfigBuilder::new()
             .spec_str(spec)
             .offline::<RelativeFloat>()
-            .with_array_events::<N, Infallible, [Value; N]>()
+            .with_vector_events()
             .with_verdict::<V>()
-            .monitor()
+            .monitor_with_data(N)
             .expect("Failed to create monitor");
         (Instant::now(), monitor)
-    }
-
-    fn sort_total(res: Total) -> Total {
-        let Total {
-            inputs,
-            mut outputs,
-        } = res;
-        outputs.iter_mut().for_each(|s| s.sort());
-        Total { inputs, outputs }
-    }
-
-    fn sort_incremental(mut res: Incremental) -> Incremental {
-        res.iter_mut().for_each(|(_, changes)| changes.sort());
-        res
     }
 
     #[test]
@@ -641,19 +413,22 @@ mod tests {
         );
         let v = Value::Unsigned(3);
         let res = monitor
-            .accept_event([v.clone()], start.elapsed())
+            .accept_event(vec![v.clone()], start.elapsed())
             .expect("Failed to accept value");
         assert!(res.timed.is_empty());
         let res = res.event;
         assert_eq!(res.inputs[0], Some(v));
-        assert_eq!(res.outputs[0][0], (None, Some(Value::Bool(true))));
-        assert_eq!(res.outputs[1][0], (None, Some(Value::Unsigned(3))));
-        assert_eq!(res.outputs[2][0], (None, Some(Value::Signed(-5))));
+        assert_eq!(res.unparameterized_outputs[0], Some(Value::Bool(true)));
+        assert_eq!(res.unparameterized_outputs[1], Some(Value::Unsigned(3)));
+        assert_eq!(res.unparameterized_outputs[2], Some(Value::Signed(-5)));
         assert_eq!(
-            res.outputs[3][0],
-            (None, Some(Value::try_from(-123.456).unwrap()))
+            res.unparameterized_outputs[3],
+            Some(Value::try_from(-123.456).unwrap())
         );
-        assert_eq!(res.outputs[4][0], (None, Some(Value::Str("foobar".into()))));
+        assert_eq!(
+            res.unparameterized_outputs[4],
+            Some(Value::Str("foobar".into()))
+        );
     }
 
     #[test]
@@ -665,19 +440,19 @@ mod tests {
         let n = 25;
         let mut time = Duration::from_secs(45);
         let res = monitor
-            .accept_event([Value::Unsigned(1)], time)
+            .accept_event(vec![Value::Unsigned(1)], time)
             .expect("Failed to accept value");
         assert!(res.event.is_empty());
         assert_eq!(res.timed.len(), 11);
         assert!(res.timed.iter().all(|(time, change)| {
             time.as_secs() % 4 == 0
-                && change[0].0 == 0
+                && change[0].0 == monitor.ir.unparameterized_outputs[0].reference
                 && change[0].1[0] == Change::Value(None, Value::Unsigned(0))
         }));
         for v in 2..=n {
             time += Duration::from_secs(1);
             let res = monitor
-                .accept_event([Value::Unsigned(v)], time)
+                .accept_event(vec![Value::Unsigned(v)], time)
                 .expect("Failed to accept value");
 
             assert_eq!(res.event.len(), 0);
@@ -703,51 +478,48 @@ mod tests {
         );
 
         let res = monitor
-            .accept_event([Value::Signed(15), Value::None], Duration::from_secs(1))
+            .accept_event(vec![Value::Signed(15), Value::None], Duration::from_secs(1))
             .expect("Failed to accept value");
         let expected = Total {
             inputs: vec![Some(Value::Signed(15)), None],
-            outputs: vec![
-                vec![(Some(vec![Value::Signed(15)]), Some(Value::Signed(30)))],
-                vec![(None, None)],
-            ],
+            parameterized_outputs: vec![vec![(
+                Some(vec![Value::Signed(15)]),
+                Some(Value::Signed(30)),
+            )]],
+            unparameterized_outputs: vec![None],
         };
         assert_eq!(res.event, expected);
         assert_eq!(res.timed.len(), 0);
 
         let res = monitor
             .accept_event(
-                [Value::Signed(20), Value::Signed(7)],
+                vec![Value::Signed(20), Value::Signed(7)],
                 Duration::from_secs(2),
             )
             .expect("Failed to accept value");
         let expected = Total {
             inputs: vec![Some(Value::Signed(20)), Some(Value::Signed(7))],
-            outputs: vec![
-                vec![
-                    (Some(vec![Value::Signed(15)]), Some(Value::Signed(35))),
-                    (Some(vec![Value::Signed(20)]), Some(Value::Signed(40))),
-                ],
-                vec![(None, Some(Value::Signed(7)))],
-            ],
+            parameterized_outputs: vec![vec![
+                (Some(vec![Value::Signed(15)]), Some(Value::Signed(35))),
+                (Some(vec![Value::Signed(20)]), Some(Value::Signed(40))),
+            ]],
+            unparameterized_outputs: vec![Some(Value::Signed(7))],
         };
-        assert_eq!(sort_total(res.event), sort_total(expected));
+        assert_eq!(res.event.sort(), expected.sort());
         assert_eq!(res.timed.len(), 0);
 
         let res = monitor
-            .accept_event([Value::None, Value::Signed(42)], Duration::from_secs(3))
+            .accept_event(vec![Value::None, Value::Signed(42)], Duration::from_secs(3))
             .expect("Failed to accept value");
         let expected = Total {
             inputs: vec![Some(Value::Signed(20)), Some(Value::Signed(42))],
-            outputs: vec![
-                vec![
-                    (Some(vec![Value::Signed(15)]), Some(Value::Signed(35))),
-                    (Some(vec![Value::Signed(20)]), Some(Value::Signed(40))),
-                ],
-                vec![(None, Some(Value::Signed(42)))],
-            ],
+            parameterized_outputs: vec![vec![
+                (Some(vec![Value::Signed(15)]), Some(Value::Signed(35))),
+                (Some(vec![Value::Signed(20)]), Some(Value::Signed(40))),
+            ]],
+            unparameterized_outputs: vec![Some(Value::Signed(42))],
         };
-        assert_eq!(sort_total(res.event), sort_total(expected));
+        assert_eq!(res.event.sort(), expected.sort());
         assert_eq!(res.timed.len(), 0);
     }
 
@@ -762,7 +534,7 @@ mod tests {
         );
 
         let res = monitor
-            .accept_event([Value::Signed(15)], Duration::from_secs(1))
+            .accept_event(vec![Value::Signed(15)], Duration::from_secs(1))
             .expect("Failed to accept value");
         let mut expected = vec![
             Change::Spawn(vec![Value::Signed(15)]),
@@ -771,8 +543,11 @@ mod tests {
         ];
         expected.sort();
         assert!(res.timed.is_empty());
-        assert_eq!(res.event[0].0, 0);
+        assert_eq!(
+            res.event[0].0,
+            monitor.ir.parameterized_outputs[0].reference
+        );
 
-        assert_eq!(sort_incremental(res.event)[0].1, expected);
+        assert_eq!(res.event.sorted()[0].1, expected.iter().collect::<Vec<_>>());
     }
 }

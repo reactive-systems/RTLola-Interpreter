@@ -40,19 +40,20 @@
 //! The latter consequently assumes that no time has passed before the first event in the input.
 
 use std::fmt::Debug;
-use std::ops::Sub;
+use std::ops::{Deref, Sub};
 use std::str::FromStr;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime};
 
-#[cfg(not(feature = "serde"))]
-use humantime::Rfc3339Timestamp;
 use rust_decimal::prelude::ToPrimitive;
 use rust_decimal::Decimal;
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-use crate::{CondDeserialize, CondSerialize, Time};
+use crate::{CondDeserialize, CondSerialize};
+
+/// The time representation of the input events/verdicts
+pub type Time = Duration;
 
 macro_rules! time_conversion_string {
     ($otr: ty) => {
@@ -97,9 +98,7 @@ pub fn parse_float_time(s: &str) -> Result<Duration, String> {
 }
 
 /// The functionality a time format has to provide.
-pub trait TimeRepresentation:
-    TimeMode + Clone + Send + Default + CondSerialize + CondDeserialize + 'static
-{
+pub trait TimeRepresentation: TimeMode + Clone + Send + Default + 'static {
     /// The internal representation of the time format.
     type InnerTime: Debug + Clone + Send + CondSerialize + CondDeserialize;
 
@@ -347,13 +346,11 @@ impl TimeConversion<f64> for AbsoluteFloat {
 }
 
 /// Time represented as wall clock time in RFC3339 format.
-#[cfg(not(feature = "serde"))]
 #[derive(Debug, Clone, Default)]
 pub struct AbsoluteRfc {
     start: StartTime,
 }
 
-#[cfg(not(feature = "serde"))]
 impl TimeRepresentation for AbsoluteRfc {
     type InnerTime = Rfc3339Timestamp;
 
@@ -372,7 +369,7 @@ impl TimeRepresentation for AbsoluteRfc {
 
     fn convert_into(&self, ts: Time) -> Self::InnerTime {
         let ts = self.start.read().unwrap().unwrap() + ts;
-        humantime::format_rfc3339(ts)
+        humantime::format_rfc3339(ts).into()
     }
 
     fn to_string(&self, ts: Self::InnerTime) -> String {
@@ -381,7 +378,7 @@ impl TimeRepresentation for AbsoluteRfc {
 
     fn parse(s: &'_ str) -> Result<Self::InnerTime, String> {
         let ts = humantime::parse_rfc3339(s).map_err(|e| e.to_string())?;
-        Ok(humantime::format_rfc3339(ts))
+        Ok(humantime::format_rfc3339(ts).into())
     }
 
     fn init_start_time(&mut self, start: Option<SystemTime>) -> StartTime {
@@ -397,24 +394,66 @@ impl TimeRepresentation for AbsoluteRfc {
         None
     }
 }
-#[cfg(not(feature = "serde"))]
+
 impl OutputTimeRepresentation for AbsoluteRfc {}
-#[cfg(not(feature = "serde"))]
+
 impl TimeMode for AbsoluteRfc {}
 
-#[cfg(not(feature = "serde"))]
 time_conversion_string!(AbsoluteRfc);
 
-#[cfg(not(feature = "serde"))]
 time_conversion_unit!(AbsoluteRfc);
 
-#[cfg(not(feature = "serde"))]
 impl TimeConversion<f64> for AbsoluteRfc {
     fn into(from: <Self as TimeRepresentation>::InnerTime) -> f64 {
         from.get_ref()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_secs_f64()
+    }
+}
+
+#[derive(Debug, Clone)]
+#[allow(missing_docs)]
+pub struct Rfc3339Timestamp {
+    inner: humantime::Rfc3339Timestamp,
+}
+
+impl Deref for Rfc3339Timestamp {
+    type Target = humantime::Rfc3339Timestamp;
+
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+#[cfg(feature = "serde")]
+impl Serialize for Rfc3339Timestamp {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_str(self.inner.to_string().as_str())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> Deserialize<'de> for Rfc3339Timestamp {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let time_as_string = String::deserialize(deserializer)?;
+        let ts = humantime::parse_rfc3339(&time_as_string)
+            .map_err(|e| serde::de::Error::custom(e.to_string()))?;
+        Ok(Rfc3339Timestamp {
+            inner: humantime::format_rfc3339(ts).into(),
+        })
+    }
+}
+
+impl From<humantime::Rfc3339Timestamp> for Rfc3339Timestamp {
+    fn from(value: humantime::Rfc3339Timestamp) -> Self {
+        Rfc3339Timestamp { inner: value }
     }
 }
 

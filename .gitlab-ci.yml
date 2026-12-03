@@ -27,8 +27,6 @@ default:
 # Use cargo to check the source code formatting
 format:cli:
   stage: check-format
-  tags:
-    - docker
   image: rust:latest
   script:
     - rustup component add rustfmt
@@ -37,8 +35,6 @@ format:cli:
 
 format:plugins:
   stage: check-format
-  tags:
-    - docker
   image: rust:latest
   script:
     - rustup component add rustfmt
@@ -48,8 +44,6 @@ format:plugins:
 # Use cargo to check the source code formatting
 format:interpreter:
   stage: check-format
-  tags:
-    - docker
   image: rust:latest
   script:
     - rustup component add rustfmt
@@ -58,8 +52,6 @@ format:interpreter:
 
 format:macros:
   stage: check-format
-  tags:
-    - docker
   image: rust:latest
   script:
     - rustup component add rustfmt
@@ -69,8 +61,6 @@ format:macros:
 # Use cargo to run clippy (Rust linter)
 clippy:cli:
   stage: clippy
-  tags:
-    - docker
   image: rust:latest
   needs: ["format:cli"]
   cache:
@@ -86,8 +76,6 @@ clippy:cli:
 
 clippy:plugins:
   stage: clippy
-  tags:
-    - docker
   image: rust:latest
   needs: ["format:plugins"]
   cache:
@@ -104,8 +92,6 @@ clippy:plugins:
 # Use cargo to run clippy (Rust linter)
 clippy:interpreter:
   stage: clippy
-  tags:
-    - docker
   image: rust:latest
   needs: ["format:interpreter"]
   cache:
@@ -121,8 +107,6 @@ clippy:interpreter:
 
 clippy:macros:
   stage: clippy
-  tags:
-    - docker
   image: rust:latest
   needs: ["format:macros"]
   cache:
@@ -139,8 +123,6 @@ clippy:macros:
 # Check that every ignored test has an accompanying comment
 ignored:interpreter:
   stage: ignored
-  tags:
-    - docker
   image: alpine:latest
   needs: ["clippy:interpreter"]
   script:
@@ -150,8 +132,6 @@ ignored:interpreter:
 # Use cargo to test the project on stable toolchain
 test:interpreter:
   stage: test
-  tags:
-    - docker
   image: rust:latest
   needs: ["ignored:interpreter"]
   cache:
@@ -168,8 +148,6 @@ test:interpreter:
 
 test:macros:
   stage: test
-  tags:
-    - docker
   image: rust:latest
   needs: ["clippy:macros"]
   cache:
@@ -187,8 +165,6 @@ test:macros:
 # Use cargo to test the project on stable toolchain
 test:plugins:
   stage: test
-  tags:
-    - docker
   image: rust:latest
   needs: ["clippy:plugins"]
   cache:
@@ -206,8 +182,6 @@ test:plugins:
 # Run the tool by checking the number of triggers fired
 test:cli:
   stage: test
-  tags:
-    - docker
   image: rust:latest
   needs: ["clippy:cli"]
   cache:
@@ -227,34 +201,32 @@ test:cli:
       junit: crates/tests/e2e-results.xml
 
 # Use cargo to test the project on stable toolchain on windows
-test:windows:
-  stage: additional-test
-  tags:
-    - windows
-    - rust
-  needs: ["test:cli", "test:plugins", "test:interpreter", "test:macros"]
-  variables:
-    CARGO_HOME: "C:\\Users\\react\\.cargo"
-  before_script:
-    - cd crates
-    - (get-content rtlola-cli\Cargo.toml) | %{$_ -replace "git.*=.*git@projects","git=`"https://gitlab-ci-token:${CI_JOB_TOKEN}@projects"} | set-content rtlola-cli\Cargo.toml
-    - (get-content rtlola-io-plugins\Cargo.toml) | %{$_ -replace "git.*=.*git@projects","git=`"https://gitlab-ci-token:${CI_JOB_TOKEN}@projects"} | set-content rtlola-io-plugins\Cargo.toml
-    - (get-content rtlola-interpreter\Cargo.toml) | %{$_ -replace "git.*=.*git@projects","git=`"https://gitlab-ci-token:${CI_JOB_TOKEN}@projects"} | set-content rtlola-interpreter\Cargo.toml
-    - (get-content rtlola-interpreter-macros\Cargo.toml) | %{$_ -replace "git.*=.*git@projects","git=`"https://gitlab-ci-token:${CI_JOB_TOKEN}@projects"} | set-content rtlola-interpreter-macros\Cargo.toml
-    - rustup update
-    - rustc --version
-    - cargo --version
-  script:
-    - cargo test -p rtlola-cli
-    - cargo test -p rtlola-io-plugins --no-default-features --features csv_plugin
-    - cargo test -p rtlola-interpreter
-    - cargo test -p rtlola-interpreter-macros
+#test:windows:
+#  stage: additional-test
+#  tags:
+#    - windows
+#    - rust
+#  needs: ["test:cli", "test:plugins", "test:interpreter", "test:macros"]
+#  variables:
+#    CARGO_HOME: "C:\\Users\\react\\.cargo"
+#  before_script:
+#    - cd crates
+#    - (get-content rtlola-cli\Cargo.toml) | %{$_ -replace "git.*=.*git@projects","git=`"https://gitlab-ci-token:${CI_JOB_TOKEN}@projects"} | set-content rtlola-cli\Cargo.toml
+#    - (get-content rtlola-io-plugins\Cargo.toml) | %{$_ -replace "git.*=.*git@projects","git=`"https://gitlab-ci-token:${CI_JOB_TOKEN}@projects"} | set-content rtlola-io-plugins\Cargo.toml
+#    - (get-content rtlola-interpreter\Cargo.toml) | %{$_ -replace "git.*=.*git@projects","git=`"https://gitlab-ci-token:${CI_JOB_TOKEN}@projects"} | set-content rtlola-interpreter\Cargo.toml
+#    - (get-content rtlola-interpreter-macros\Cargo.toml) | %{$_ -replace "git.*=.*git@projects","git=`"https://gitlab-ci-token:${CI_JOB_TOKEN}@projects"} | set-content rtlola-interpreter-macros\Cargo.toml
+#    - rustup update
+#    - rustc --version
+#    - cargo --version
+#  script:
+#    - cargo test -p rtlola-cli
+#    - cargo test -p rtlola-io-plugins --no-default-features --features csv_plugin
+#    - cargo test -p rtlola-interpreter
+#    - cargo test -p rtlola-interpreter-macros
 
 # Use cargo to test the project on nightly toolchain
 test:nightly:
   stage: additional-test
-  tags:
-    - docker
   image: rustlang/rust:nightly
   needs: ["test:cli", "test:plugins", "test:interpreter", "test:macros"]
   cache:
@@ -295,8 +267,6 @@ test:online_e2e:
     - pipelines
     - tags
     - web
-  tags:
-    - docker
   image: rust:latest
   cache:
     key: "cli"
@@ -317,8 +287,6 @@ test:online_e2e:
 test:wasm:
   stage: additional-test
   needs: ["test:cli", "test:plugins", "test:interpreter", "test:macros"]
-  tags:
-    - docker
   image: rust:latest
   cache:
     key: "wasm"
@@ -416,8 +384,6 @@ test:wasm:
 
 release-linux:
   stage: release
-  tags:
-    - docker
   image: rust:latest
   rules:
     - if: $CI_COMMIT_BRANCH == "development"

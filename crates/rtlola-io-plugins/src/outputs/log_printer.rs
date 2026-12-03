@@ -4,15 +4,15 @@ use std::fmt::{Display, Formatter};
 use std::io::{self, Write};
 use std::marker::PhantomData;
 
-use rtlola_interpreter::monitor::{Change, Parameters, TotalIncremental};
-use rtlola_interpreter::output::NewVerdictFactory;
-use rtlola_interpreter::rtlola_frontend::tag_parser::verbosity_parser::StreamVerbosity;
-use rtlola_interpreter::rtlola_mir::{
-    OutputReference, RtLolaMir, StreamReference, TriggerReference,
-};
-use rtlola_interpreter::time::OutputTimeRepresentation;
-use rtlola_interpreter::Value;
+use rtlola_frontend::mir::{OutputReference, StreamReference, TriggerReference};
+use rtlola_frontend::tag_parser::verbosity_parser::StreamVerbosity;
+use rtlola_frontend::RtLolaMir;
 use termcolor::{Ansi, Color, ColorSpec, NoColor, WriteColor};
+
+use crate::outputs::factory::NewVerdictFactory;
+use crate::outputs::{Change, Parameters, TotalIncremental};
+use crate::time::OutputTimeRepresentation;
+use crate::value::Value;
 
 use super::{ByteSink, VerbosityAnnotations, VerdictFactory};
 
@@ -138,7 +138,7 @@ impl<OutputTime: OutputTimeRepresentation, W: IndirectWriteColor<Vec<u8>>>
         let trigger_ids = ir
             .triggers
             .iter()
-            .map(|trigger| (trigger.output_reference.out_ix(), trigger.trigger_reference))
+            .map(|trigger| (trigger.output_reference, trigger.trigger_reference))
             .collect();
         let stream_verbosity = ir
             .all_streams()
@@ -282,7 +282,7 @@ impl<OutputTime: OutputTimeRepresentation, W: IndirectWriteColor<Vec<u8>>>
         }
 
         writer.flush()?;
-        String::from_utf8(writer.into_inner()).map_err(|e| io::Error::other(e))
+        String::from_utf8(writer.into_inner()).map_err(io::Error::other)
     }
 }
 

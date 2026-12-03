@@ -5,11 +5,14 @@ use std::convert::Infallible;
 use std::io::Write;
 use std::iter;
 
-use rtlola_interpreter::monitor::TotalIncremental;
-use rtlola_interpreter::output::NewVerdictFactory;
-use rtlola_interpreter::rtlola_frontend::tag_parser::verbosity_parser::StreamVerbosity;
-use rtlola_interpreter::rtlola_mir::{RtLolaMir, StreamReference};
-use rtlola_interpreter::time::OutputTimeRepresentation;
+use rtlola_frontend::{
+    mir::StreamReference, tag_parser::verbosity_parser::StreamVerbosity, RtLolaMir,
+};
+
+use crate::{
+    outputs::{factory::NewVerdictFactory, Change, TotalIncremental},
+    time::OutputTimeRepresentation,
+};
 
 use super::{VerbosityAnnotations, VerdictFactory, VerdictsSink};
 
@@ -184,17 +187,13 @@ impl<O: OutputTimeRepresentation> VerdictFactory<TotalIncremental, O> for CsvVer
             if let Some(index) = self.stream_map.get(&StreamReference::Out(output)) {
                 for change in changes {
                     match change {
-                        rtlola_interpreter::monitor::Change::Spawn(_) => {}
-                        rtlola_interpreter::monitor::Change::Value(None, v) => {
-                            values[*index] = Some(v)
-                        }
-                        rtlola_interpreter::monitor::Change::Value(Some(p), v) if p.is_empty() => {
-                            values[*index] = Some(v)
-                        }
-                        rtlola_interpreter::monitor::Change::Value(Some(_), _) => {
+                        Change::Spawn(_) => {}
+                        Change::Value(None, v) => values[*index] = Some(v),
+                        Change::Value(Some(p), v) if p.is_empty() => values[*index] = Some(v),
+                        Change::Value(Some(_), _) => {
                             unreachable!("checked in new")
                         }
-                        rtlola_interpreter::monitor::Change::Close(_) => {}
+                        Change::Close(_) => {}
                     }
                 }
             };

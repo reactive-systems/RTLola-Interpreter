@@ -37,7 +37,7 @@ pub(crate) trait ComposingDeriver {
         let get_event = self.get_event();
 
         quote! {
-            impl #impl_generics rtlola_interpreter::input::AssociatedEventFactory for #name #ty_generics #where_clause {
+            impl #impl_generics rtlola_io_plugins::inputs::AssociatedEventFactory for #name #ty_generics #where_clause {
                 type Factory = #struct_name;
             }
 
@@ -49,12 +49,12 @@ pub(crate) trait ComposingDeriver {
                 ),*
             }
 
-            impl #impl_generics rtlola_interpreter::input::EventFactory for #struct_name #ty_generics #where_clause{
+            impl #impl_generics rtlola_io_plugins::inputs::EventFactory for #struct_name #ty_generics #where_clause{
                 type Record = #name;
-                type Error = rtlola_interpreter::input::EventFactoryError;
+                type Error = rtlola_io_plugins::inputs::EventFactoryError;
                 type CreationData = ();
 
-                fn try_new(map: std::collections::HashMap<String, rtlola_interpreter::rtlola_frontend::mir::InputReference>, setup_data: Self::CreationData) -> Result<(Self, Vec<String>), Self::Error> {
+                fn try_new(map: std::collections::HashMap<String, rtlola_io_plugins::rtlola_frontend::mir::InputReference>, setup_data: Self::CreationData) -> Result<(Self, Vec<String>), Self::Error> {
                     let mut all_found = std::collections::HashSet::with_capacity(map.len());
 
                     #(

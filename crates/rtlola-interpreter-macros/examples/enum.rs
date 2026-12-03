@@ -1,8 +1,8 @@
-use rtlola_interpreter::input::AssociatedEventFactory;
-use rtlola_interpreter::monitor::Incremental;
-use rtlola_interpreter::time::RelativeFloat;
 use rtlola_interpreter::{ConfigBuilder, Monitor};
 use rtlola_interpreter_macros::{CompositFactory, ValueFactory};
+use rtlola_io_plugins::inputs::AssociatedEventFactory;
+use rtlola_io_plugins::outputs::Incremental;
+use rtlola_io_plugins::time::RelativeFloat;
 
 #[derive(ValueFactory)]
 struct A {

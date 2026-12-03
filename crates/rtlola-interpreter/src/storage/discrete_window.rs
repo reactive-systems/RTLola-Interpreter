@@ -1,10 +1,10 @@
 use std::collections::VecDeque;
 
-use super::window::{WindowInstanceTrait, WindowIv};
 use super::Value;
+use super::window::{WindowInstanceTrait, WindowIv};
+use crate::Time;
 use crate::storage::window::{PercentileWindow, WindowGeneric};
 use crate::storage::window_aggregations::PercentileIv;
-use crate::Time;
 
 #[derive(Debug, Clone)]
 pub(crate) struct DiscreteWindowInstance<IV: WindowIv> {
@@ -65,7 +65,7 @@ impl<IV: WindowIv> WindowInstanceTrait for DiscreteWindowInstance<IV> {
 
     fn update_buckets(&mut self, _ts: Time) {}
 
-    /// Clears the current sliding window state
+    /// Clears the current discrete window state
     fn deactivate(&mut self) {
         self.next_bucket = 0;
         self.active = false;
@@ -76,7 +76,7 @@ impl<IV: WindowIv> WindowInstanceTrait for DiscreteWindowInstance<IV> {
         self.active
     }
 
-    /// Restarts the sliding window
+    /// Restarts the discrete window
     fn activate(&mut self, ts: Time) {
         self.buckets = VecDeque::from(vec![IV::default(ts); self.buckets.len()]);
         self.active = true;

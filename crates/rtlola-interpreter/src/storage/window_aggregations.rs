@@ -1,11 +1,12 @@
 use std::marker::PhantomData;
 use std::ops::Add;
 
+use ordered_float::NotNan;
 use rust_decimal::prelude::*;
 
-use crate::storage::window::{WindowGeneric, WindowIv};
-use crate::storage::Value;
 use crate::Time;
+use crate::storage::Value;
+use crate::storage::window::{WindowGeneric, WindowIv};
 
 #[derive(Clone, Debug)]
 pub(crate) struct SumIv<G: WindowGeneric> {
@@ -357,6 +358,52 @@ impl<G: WindowGeneric> From<(Value, Time)> for MaxIv<G> {
             max: v.0,
             _marker: PhantomData,
         }
+    }
+}
+
+/// The time of the minimum (or the maximum if `MAX`) in seconds.  Of equal values, the earlier one
+/// is kept.
+#[derive(Clone, Debug)]
+pub(crate) struct ArgMinMaxIv<const MAX: bool> {
+    extremum: Option<(Value, Time)>,
+}
+
+impl<const MAX: bool> WindowIv for ArgMinMaxIv<MAX> {
+    fn default(_ts: Time) -> Self {
+        Self { extremum: None }
+    }
+}
+
+impl<const MAX: bool> From<ArgMinMaxIv<MAX>> for Value {
+    fn from(iv: ArgMinMaxIv<MAX>) -> Value {
+        iv.extremum.map_or(Value::None, |(_, ts)| {
+            Value::Float(NotNan::new(ts.as_secs_f64()).unwrap())
+        })
+    }
+}
+
+impl<const MAX: bool> Add for ArgMinMaxIv<MAX> {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        let extremum = match (self.extremum, other.extremum) {
+            (None, v) | (v, None) => v,
+            (Some(lhs), Some(rhs)) => {
+                let rhs_first = if MAX { rhs.0 > lhs.0 } else { rhs.0 < lhs.0 };
+                if rhs_first || (rhs.0 == lhs.0 && rhs.1 < lhs.1) {
+                    Some(rhs)
+                } else {
+                    Some(lhs)
+                }
+            }
+        };
+        Self { extremum }
+    }
+}
+
+impl<const MAX: bool> From<(Value, Time)> for ArgMinMaxIv<MAX> {
+    fn from(v: (Value, Time)) -> Self {
+        Self { extremum: Some(v) }
     }
 }
 
