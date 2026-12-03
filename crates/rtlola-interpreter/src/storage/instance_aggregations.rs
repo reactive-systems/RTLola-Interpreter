@@ -628,7 +628,8 @@ impl TotalOp for ArgMin {
         instances
             .into_iter()
             .filter_map(|(p, i)| i.get_value(0).map(|v| (p, v)))
-            .min_by(|(_, a), (_, b)| a.cmp(b))
+            // Of equal values, the instance with the smaller parameters is returned.
+            .min_by(|(pa, a), (pb, b)| a.cmp(b).then_with(|| pa.cmp(pb)))
             .map(|(p, _)| {
                 if p.len() == 1 {
                     p[0].clone()
@@ -678,7 +679,8 @@ impl TotalOp for ArgMax {
         instances
             .into_iter()
             .filter_map(|(p, i)| i.get_value(0).map(|v| (p, v)))
-            .max_by(|(_, a), (_, b)| a.cmp(b))
+            // Of equal values, the instance with the smaller parameters is returned.
+            .max_by(|(pa, a), (pb, b)| a.cmp(b).then_with(|| pb.cmp(pa)))
             .map(|(p, _)| {
                 if p.len() == 1 {
                     p[0].clone()
